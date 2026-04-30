@@ -18,6 +18,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+  "botocore-stubs",
   "bump-my-version",
   "git-cliff",
   "pre-commit",
