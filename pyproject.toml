@@ -50,6 +50,7 @@ dev = [
   "pytest",
   "pytest-asyncio",
   "ruff",
+  "twine",
 ]
 
 # ---------------------------------------------------------------------------
@@ -60,6 +61,8 @@ current_version = "0.0.1"
 commit = true
 tag = true
 tag_name = "v{new_version}"
+message = "build: release {new_version}"
+tag_message = "polly-streaming {new_version}"
 
 [[tool.bumpversion.files]]
 filename = "polly_streaming/__init__.py"
