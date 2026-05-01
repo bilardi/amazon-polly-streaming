@@ -45,7 +45,7 @@ release:
 	uv run bump-my-version bump $(PART)
 	$(MAKE) changelog
 	git tag -f v$$(uv run python -c "from polly_streaming import __version__; print(__version__)")
-	git push && git push --tags --force
+	# git push && git push --tags --force
 
 .PHONY: changelog # update CHANGELOG.md and amend it on the commit
 changelog:
