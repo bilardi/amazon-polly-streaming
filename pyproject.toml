@@ -131,6 +131,10 @@ group = "Chores"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+addopts = ["-m", "not integration"]
+markers = [
+    "integration: hits real AWS Polly (require AWS_PROFILE; run with -m integration)",
+]
 
 # ---------------------------------------------------------------------------
 # ruff

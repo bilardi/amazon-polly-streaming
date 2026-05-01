@@ -6,7 +6,12 @@ import struct
 import pytest
 from botocore.eventstream import EventStreamMessage
 
-from polly_streaming._eventstream import EventStreamParser, parse_stream
+from polly_streaming._eventstream import (
+    EventStreamParser,
+    encode_message,
+    encode_messages,
+    parse_stream,
+)
 
 
 def _build_message(event_type: str, payload: bytes) -> bytes:
@@ -85,3 +90,70 @@ async def test_parse_stream_yields_messages_from_async_chunks() -> None:
     payloads = [msg.payload async for msg in parse_stream(chunks())]
 
     assert payloads == [b"chunk_a", b"chunk_b"]
+
+
+def test_encode_message_round_trips_through_parser() -> None:
+    """`encode_message` produces bytes that EventStreamParser decodes back."""
+    headers = {
+        ":message-type": "event",
+        ":event-type": "TextEvent",
+        ":content-type": "application/json",
+    }
+    payload = b'{"text": "hello"}'
+
+    encoded = encode_message(headers, payload)
+
+    parser = EventStreamParser()
+    messages = parser.feed(encoded)
+
+    assert len(messages) == 1
+    decoded = messages[0]
+    assert decoded.payload == payload
+    decoded_headers = dict(decoded.headers.items())
+    assert decoded_headers[":message-type"] == "event"
+    assert decoded_headers[":event-type"] == "TextEvent"
+    assert decoded_headers[":content-type"] == "application/json"
+
+
+def test_encode_messages_concatenates_in_order() -> None:
+    """`encode_messages` produces a stream of two messages decoded in order."""
+    text_headers = {
+        ":message-type": "event",
+        ":event-type": "TextEvent",
+        ":content-type": "application/json",
+    }
+    close_headers = {
+        ":message-type": "event",
+        ":event-type": "CloseStreamEvent",
+        ":content-type": "application/json",
+    }
+
+    encoded = encode_messages(
+        [
+            (text_headers, b'{"text": "ciao"}'),
+            (close_headers, b""),
+        ]
+    )
+
+    parser = EventStreamParser()
+    messages = parser.feed(encoded)
+
+    expected_message_count = 2
+    assert len(messages) == expected_message_count
+    first_headers = dict(messages[0].headers.items())
+    second_headers = dict(messages[1].headers.items())
+    assert first_headers[":event-type"] == "TextEvent"
+    assert messages[0].payload == b'{"text": "ciao"}'
+    assert second_headers[":event-type"] == "CloseStreamEvent"
+    assert messages[1].payload == b""
+
+
+def test_encode_message_matches_synthetic_builder() -> None:
+    """`encode_message` byte-for-byte matches the test builder for a one-header message."""
+    headers = {":event-type": "AudioEvent"}
+    payload = b"\x00\x11\x22\x33"
+
+    expected = _build_message("AudioEvent", payload)
+    actual = encode_message(headers, payload)
+
+    assert actual == expected
