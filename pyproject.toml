@@ -12,6 +12,7 @@ requires-python = ">=3.13"
 description = "Amazon Polly bidirectional streaming over HTTP/2 with SigV4 (the API boto3 does not yet expose)"
 readme = "README.md"
 dependencies = [
+  "awscrt",
   "botocore",
   "httpx[http2]",
 ]
