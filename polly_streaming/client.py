@@ -1,54 +1,88 @@
 """Public Amazon Polly bidirectional streaming client.
 
-Composes the lower-level pieces (event-stream encoder/decoder and the
-HTTP/2 + SigV4 transport) into a single async generator that takes text and a
-voice id and yields PCM audio chunks as they arrive from Polly.
+Composes the lower-level pieces (event-stream encoder/decoder, rolling
+chunk-signature signer, and the HTTP/2 + SigV4 transport) into a single async
+generator that takes text and a voice id and yields audio chunks as they
+arrive from Polly.
 
-The protocol details (endpoint, headers, request body shape) follow the
-AWS Polly bidirectional streaming documentation: voice configuration travels
-in ``x-amzn-*`` request headers, and the request body is an event-stream
-sequence of one ``TextEvent`` followed by one ``CloseStreamEvent``. The
-response body is an event-stream sequence of ``AudioEvent`` messages, each
-carrying a chunk of audio bytes.
+Wire format (consistent with the AWS Java SDK service model and the
+`amazon-transcribe-streaming-sdk` reference implementation):
+
+* Synthesis parameters (engine, voice, output format, ...) travel in
+  ``x-amzn-*`` request headers.
+* The request body is an event-stream where each event is itself wrapped in
+  another event-stream message carrying ``:date`` and ``:chunk-signature``
+  headers (rolling HMAC-SHA256). The seed of the rolling chain is the SigV4
+  signature of the initial HTTP request.
+* Inner events are: one ``TextEvent`` (JSON ``{"Text": ...}``) followed by
+  one ``CloseStreamEvent`` (empty JSON object). After both are written, an
+  empty-payload wrapper is written as the wire-level end-of-stream marker
+  before closing the body channel.
+* The response body is an event-stream of ``AudioEvent`` messages whose
+  payloads carry the synthesized audio bytes, plus ``StreamClosedEvent`` and
+  exception types (``ServiceFailureException``, ``ValidationException``,
+  ``ServiceQuotaExceededException``, ``ThrottlingException``).
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 from typing import TYPE_CHECKING
 
-from polly_streaming._eventstream import encode_messages, parse_stream
-from polly_streaming._http2 import stream_request
+import botocore.session
+
+from polly_streaming._event_signer import EventSigner, EventSignerCredentials
+from polly_streaming._eventstream import encode_message, parse_stream
+from polly_streaming._http2 import open_stream
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from polly_streaming._buffered_stream import BufferableByteStream
 
 
 class PollyStreamError(RuntimeError):
     """Raised when Polly returns an error event or an unexpected message type."""
 
 
-def _build_request_body(text: str) -> bytes:
-    """Encode a TextEvent and a CloseStreamEvent into event-stream bytes."""
-    text_event_headers = {
-        ":message-type": "event",
-        ":event-type": "TextEvent",
-        ":content-type": "application/json",
-    }
-    text_event_payload = json.dumps({"text": text}).encode("utf-8")
+_TEXT_EVENT_HEADERS = {
+    ":message-type": "event",
+    ":event-type": "TextEvent",
+    ":content-type": "application/json",
+}
+_CLOSE_EVENT_HEADERS = {
+    ":message-type": "event",
+    ":event-type": "CloseStreamEvent",
+    ":content-type": "application/json",
+}
 
-    close_event_headers = {
-        ":message-type": "event",
-        ":event-type": "CloseStreamEvent",
-        ":content-type": "application/json",
-    }
-    close_event_payload = b""
 
-    return encode_messages(
-        [
-            (text_event_headers, text_event_payload),
-            (close_event_headers, close_event_payload),
-        ]
+def _now_utc() -> datetime.datetime:
+    return datetime.datetime.now(tz=datetime.UTC)
+
+
+def _resolve_event_credentials() -> EventSignerCredentials:
+    """Resolve AWS credentials from the default chain for event signing.
+
+    `botocore-stubs` types `Session.get_credentials()` as non-Optional and
+    `ReadOnlyCredentials.access_key` / `.secret_key` as `str`, but at runtime
+    both can be `None` when no credentials are configured. The defensive
+    checks below cover that gap.
+    """
+    session = botocore.session.Session()
+    creds = session.get_credentials()
+    if creds is None:  # pyright: ignore[reportUnnecessaryComparison]
+        msg = "Could not resolve AWS credentials for event signing"
+        raise RuntimeError(msg)
+    frozen = creds.get_frozen_credentials()
+    if frozen.access_key is None or frozen.secret_key is None:  # pyright: ignore[reportUnnecessaryComparison]
+        msg = "AWS credentials chain returned an incomplete identity (missing access or secret key)"
+        raise RuntimeError(msg)
+    return EventSignerCredentials(
+        access_key_id=frozen.access_key,
+        secret_access_key=frozen.secret_key,
+        session_token=frozen.token,
     )
 
 
@@ -66,43 +100,93 @@ def _header_value(headers: object, name: str) -> str | None:
     return None
 
 
+class _EventWriter:
+    """Buffers signed event-stream messages onto the HTTP/2 body channel."""
+
+    def __init__(
+        self,
+        *,
+        body: BufferableByteStream,
+        signer: EventSigner,
+        credentials: EventSignerCredentials,
+        initial_signature: bytes,
+    ) -> None:
+        self._body = body
+        self._signer = signer
+        self._credentials = credentials
+        self._prior_signature = initial_signature
+
+    def send_event(self, headers: dict[str, str], payload: bytes) -> None:
+        """Encode `(headers, payload)` and append a signed wrapper to the body."""
+        inner_bytes = encode_message(headers, payload)
+        self._write_signed(inner_bytes)
+
+    def end_stream(self) -> None:
+        """Send the wire-level end-of-stream marker and close the body channel."""
+        self._write_signed(b"")
+        self._body.end_stream()
+
+    def _write_signed(self, payload: bytes) -> None:
+        wrapper_headers = self._signer.sign(
+            payload=payload,
+            prior_signature=self._prior_signature,
+            credentials=self._credentials,
+            now=_now_utc(),
+        )
+        wrapped = encode_message(wrapper_headers, payload)
+        self._body.write(wrapped)
+        chunk_signature = wrapper_headers[":chunk-signature"]
+        if not isinstance(chunk_signature, bytes):
+            msg = "EventSigner.sign must return bytes for :chunk-signature"
+            raise TypeError(msg)
+        self._prior_signature = chunk_signature
+
+
 async def synthesize_stream(  # noqa: PLR0913
     *,
     text: str,
     voice_id: str,
-    region: str = "eu-west-1",
+    region: str = "us-west-2",
     engine: str = "generative",
     language_code: str = "en-US",
-    output_format: str = "pcm",
-    sample_rate: str = "16000",
+    output_format: str = "mp3",
+    sample_rate: str = "24000",
 ) -> AsyncIterator[bytes]:
-    """Synthesize ``text`` via Polly bidirectional streaming and yield PCM audio chunks.
+    """Synthesize ``text`` via Polly bidirectional streaming and yield audio chunks.
 
-    Builds the event-stream request body (TextEvent + CloseStreamEvent), POSTs it
-    to ``polly.<region>.amazonaws.com/v1/synthesisStream`` over HTTP/2 with SigV4,
-    and yields each ``AudioEvent`` payload as it arrives.
+    Opens an HTTP/2 connection to ``polly.<region>.amazonaws.com``, signs the
+    initial request with SigV4, then writes one ``TextEvent`` and one
+    ``CloseStreamEvent`` (each wrapped with a rolling chunk-signature) on the
+    body channel. As Polly responds, decodes the inbound event stream and
+    yields the bytes of every ``AudioEvent``.
 
     Args:
         text: The text to synthesize.
-        voice_id: Polly voice id (e.g. ``"Matthew"``).
-        region: AWS region for the Polly endpoint.
-        engine: Polly engine name; defaults to ``"generative"``.
-        language_code: BCP-47 language code (e.g. ``"en-US"``).
-        output_format: Audio format (``"pcm"`` or ``"mp3"``).
-        sample_rate: Sample rate in Hz, as a string (e.g. ``"16000"``).
+        voice_id: Polly voice id (must be a generative voice supporting
+            bidirectional streaming, e.g. ``"Matthew"``).
+        region: AWS region for the Polly endpoint. Bidirectional streaming is
+            available in a subset of regions; default ``us-west-2``.
+        engine: Polly engine name. Currently only ``"generative"`` is
+            supported by the bidirectional streaming API.
+        language_code: BCP-47 language code (only used for bilingual voices).
+        output_format: Audio format (``"mp3"``, ``"pcm"``, ``"ogg_vorbis"``,
+            ...). Default ``"mp3"``.
+        sample_rate: Sample rate in Hz, as a string. Default ``"24000"``.
 
     Yields:
         Bytes of audio for each ``AudioEvent`` received from Polly, in order.
 
     Raises:
-        PollyStreamError: if Polly returns a non-event message or an event of
-            an unexpected type that signals a server-side error.
+        PollyStreamError: if Polly returns a non-event message (e.g. a framed
+            exception) or an unexpected event type.
+        RuntimeError: on transport failures (HTTP non-2xx, TLS / HTTP/2
+            negotiation, missing credentials).
     """
     host = f"polly.{region}.amazonaws.com"
     url = f"https://{host}/v1/synthesisStream"
     headers = {
         "host": host,
-        "content-type": "application/json",
+        "content-type": "application/vnd.amazon.eventstream",
         "x-amzn-Engine": engine,
         "x-amzn-LanguageCode": language_code,
         "x-amzn-OutputFormat": output_format,
@@ -110,24 +194,34 @@ async def synthesize_stream(  # noqa: PLR0913
         "x-amzn-VoiceId": voice_id,
     }
 
-    body = _build_request_body(text)
-
-    response_chunks = stream_request(
+    handle = await open_stream(
         url=url,
         method="POST",
         headers=headers,
-        body=body,
         region=region,
         service="polly",
     )
 
-    async for message in parse_stream(response_chunks):
+    signer = EventSigner(signing_name="polly", region=region)
+    credentials = _resolve_event_credentials()
+    writer = _EventWriter(
+        body=handle.body,
+        signer=signer,
+        credentials=credentials,
+        initial_signature=handle.initial_signature,
+    )
+    writer.send_event(_TEXT_EVENT_HEADERS, json.dumps({"Text": text}).encode("utf-8"))
+    writer.send_event(_CLOSE_EVENT_HEADERS, b"{}")
+    writer.end_stream()
+
+    async for message in parse_stream(handle.response_chunks):
         message_type = _header_value(message.headers, ":message-type")
         event_type = _header_value(message.headers, ":event-type")
 
         if message_type != "event":
             error_message = (
                 f"Polly returned a non-event message: :message-type={message_type!r}, "
+                f"headers={message.headers!r}, "
                 f"payload={message.payload!r}"
             )
             raise PollyStreamError(error_message)
@@ -136,6 +230,6 @@ async def synthesize_stream(  # noqa: PLR0913
             yield bytes(message.payload)
             continue
 
-        # Skip non-audio events (e.g. metadata events Polly may emit). Any
-        # truly fatal server error would arrive as a non-event message and is
-        # handled above.
+        # Skip non-audio events (e.g. StreamClosedEvent). Any truly fatal
+        # server error would arrive as a non-event message and is handled
+        # above.

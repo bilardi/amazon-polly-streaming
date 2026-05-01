@@ -25,11 +25,11 @@ async def test_synthesize_stream_returns_audio_from_real_polly() -> None:
     async for chunk in synthesize_stream(
         text="hello world, how are you today",
         voice_id="Matthew",
-        region="eu-west-1",
+        region="us-west-2",
         engine="generative",
         language_code="en-US",
-        output_format="pcm",
-        sample_rate="16000",
+        output_format="mp3",
+        sample_rate="24000",
     ):
         audio += chunk
 
