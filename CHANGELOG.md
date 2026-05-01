@@ -3,3 +3,28 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-05-01
+### 🚀 Features
+- Add SigV4 signer wrapping botocore.auth.SigV4Auth
+- Add event-stream parser wrapping botocore.eventstream
+- Add awscrt-based HTTP/2 streaming client wrapper
+- Add synthesize_stream public client API and event-stream encoder
+- Support typed headers (bytes, datetime) in event-stream encoder
+- Add EventSigner for rolling HMAC-SHA256 chunk signatures
+- Add BufferableByteStream as writable HTTP/2 body channel
+
+### 💼 Other
+- Align Makefile with python-prototype and customize release messages
+- Release 0.1.0
+
+### 🚜 Refactor
+- Open_stream and StreamHandle replace stream_request
+- Chunk-sign events in synthesize_stream and remove unused signer
+
+### ⚙️ Miscellaneous Tasks
+- Scaffold polly-streaming package
+- Add py.typed marker and PyPI metadata for first release
+
+[0.1.0]: https://github.com/bilardi/polly-streaming/compare/...v0.1.0
+
