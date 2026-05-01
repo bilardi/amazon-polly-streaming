@@ -1,14 +1,19 @@
 """HTTP/2 streaming client wrapping the AWS Common Runtime (`awscrt`).
 
-Opens an HTTP/2 connection (ALPN-negotiated), SigV4-signs the request via the
-awscrt signer, sends a complete request body upfront, and yields response body
-chunks as an async iterator. Used by Polly bidirectional streaming, where the
-request body is the full event-stream sequence and the response is a streamed
-event-stream of audio chunks.
+Opens an HTTP/2 connection (ALPN-negotiated), SigV4-signs the initial request
+with an empty body (since chunks are signed independently), and returns a
+`StreamHandle` exposing:
+
+* the SigV4 signature of the initial request (32 raw bytes), used as the seed
+  of the rolling chunk-signature chain by the caller;
+* a writable `BufferableByteStream` body channel, where the caller appends
+  signed event-stream messages as they become available;
+* an async iterator over response body chunks (Polly's outbound event stream).
 
 Pattern inspired by amazon-transcribe (Apache 2.0): in particular the
-callback-to-async-generator wrapper around the awscrt HTTP stream, and the
-bootstrap/TLS/connect dance.
+callback-to-async-generator wrapper around the awscrt HTTP stream, the
+bootstrap/TLS/connect dance, and the writable body channel for incremental
+events.
 """
 
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false
@@ -25,7 +30,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Future
-from io import BytesIO
+from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -42,12 +47,15 @@ from awscrt.auth import (
 )
 from awscrt.http import HttpClientConnection, HttpHeaders, HttpRequest
 
+from polly_streaming._buffered_stream import BufferableByteStream
+
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Mapping
 
 _HTTPS_PORT = 443
 _HTTP_OK_MIN = 200
 _HTTP_OK_MAX = 300
+_ERROR_BODY_CAP = 4096
 
 
 class _ResponseCollector:
@@ -167,27 +175,68 @@ async def _sign(request: HttpRequest, region: str, service: str) -> HttpRequest:
     return await asyncio.wrap_future(aws_sign_request(request, config))
 
 
-async def stream_request(  # noqa: PLR0913
+@dataclass
+class StreamHandle:
+    """Handles to drive a Polly bidirectional HTTP/2 streaming request.
+
+    Attributes:
+        initial_signature: 32 raw bytes extracted from the SigV4 ``Authorization``
+            header of the initial request. The caller passes this as the seed
+            ``prior_signature`` to the rolling event-stream chunk signer.
+        body: Writable, non-blocking byte channel. The caller appends signed
+            event-stream messages and finally calls ``body.end_stream()``.
+        response_chunks: Async iterator over Polly's response body bytes (the
+            outbound event stream of ``AudioEvent`` / status / exception
+            messages, still framed in the AWS event-stream wire format).
+    """
+
+    initial_signature: bytes
+    body: BufferableByteStream
+    response_chunks: AsyncIterator[bytes]
+
+
+def _extract_initial_signature(signed_headers: HttpHeaders) -> bytes:
+    """Pull the 32 raw bytes of the SigV4 signature out of the ``Authorization`` header.
+
+    The AWS SigV4 ``Authorization`` header has the form
+    ``"AWS4-HMAC-SHA256 Credential=..., SignedHeaders=..., Signature=<hex>"``.
+    """
+    auth = signed_headers.get("authorization") or signed_headers.get("Authorization") or ""
+    if "Signature=" not in auth:
+        msg = f"signed Authorization header is missing Signature=: {auth!r}"
+        raise RuntimeError(msg)
+    sig_hex = auth.rsplit("Signature=", 1)[-1].strip()
+    return bytes.fromhex(sig_hex)
+
+
+async def _drain_response(collector: _ResponseCollector) -> AsyncIterator[bytes]:
+    while True:
+        chunk = await collector.next_chunk()
+        if not chunk:
+            return
+        yield chunk
+
+
+async def open_stream(
     *,
     url: str,
     method: str,
-    headers: dict[str, str],
-    body: bytes,
+    headers: Mapping[str, str],
     region: str,
     service: str,
-) -> AsyncIterator[bytes]:
-    """Open HTTP/2, SigV4-sign, send `body`, and yield response body chunks.
+) -> StreamHandle:
+    """Open an HTTP/2 stream, SigV4-sign with empty body, return a `StreamHandle`.
 
     Args:
         url: Full HTTPS URL of the streaming endpoint.
         method: HTTP method, normally ``"POST"``.
         headers: Initial headers; SigV4 headers are added by this function.
-        body: Complete request body bytes (already event-stream encoded).
         region: AWS region for SigV4.
         service: AWS service name for SigV4 (e.g. ``"polly"``).
 
-    Yields:
-        Response body chunks in arrival order.
+    Returns:
+        A `StreamHandle` exposing the initial signature seed, the writable
+        body channel, and an async iterator over response body chunks.
 
     Raises:
         RuntimeError: if the connection cannot be opened, HTTP/2 cannot be
@@ -196,14 +245,16 @@ async def stream_request(  # noqa: PLR0913
     host, path, port = _path_from_url(url)
     connection = await _open_connection(host, port)
 
+    body = BufferableByteStream()
     initial_headers = [(":authority", host), *headers.items()]
     request = HttpRequest(
         method=method,
         path=path,
         headers=HttpHeaders(initial_headers),
-        body_stream=BytesIO(body),
+        body_stream=body,
     )
     signed_request = await _sign(request, region=region, service=service)
+    initial_signature = _extract_initial_signature(signed_request.headers)
 
     collector = _ResponseCollector()
     stream = connection.request(signed_request, collector.on_headers, collector.on_body)
@@ -211,11 +262,22 @@ async def stream_request(  # noqa: PLR0913
 
     status = await collector.status_code()
     if not (_HTTP_OK_MIN <= status < _HTTP_OK_MAX):
-        msg = f"Streaming request failed with status {status}"
+        # Drain the response body so the AWS error payload (typically a JSON
+        # with `__type` and `message`) is included in the exception.
+        body_chunks: list[bytes] = []
+        body_size = 0
+        while body_size < _ERROR_BODY_CAP:
+            chunk = await collector.next_chunk()
+            if not chunk:
+                break
+            body_chunks.append(chunk)
+            body_size += len(chunk)
+        body_repr = b"".join(body_chunks)[:_ERROR_BODY_CAP].decode("utf-8", errors="replace")
+        msg = f"Streaming request failed with status {status}: {body_repr}"
         raise RuntimeError(msg)
 
-    while True:
-        chunk = await collector.next_chunk()
-        if not chunk:
-            return
-        yield chunk
+    return StreamHandle(
+        initial_signature=initial_signature,
+        body=body,
+        response_chunks=_drain_response(collector),
+    )

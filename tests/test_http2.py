@@ -9,9 +9,25 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from polly_streaming import _http2
+from polly_streaming._buffered_stream import BufferableByteStream
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+_INITIAL_SIGNATURE_HEX = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+
+class _FakeHeaders:
+    """Minimal stand-in for `awscrt.http.HttpHeaders` exposing `.get`."""
+
+    def __init__(self, items: list[tuple[str, str]]) -> None:
+        self._items = items
+
+    def get(self, name: str) -> str | None:
+        for key, value in self._items:
+            if key.lower() == name.lower():
+                return value
+        return None
 
 
 class _FakeStream:
@@ -47,7 +63,6 @@ class _FakeConnection:
     def __init__(self, status_code: int, chunks: list[bytes]) -> None:
         self._status_code = status_code
         self._chunks = chunks
-        # Match attribute lookups in the implementation.
         from awscrt import http  # noqa: PLC0415
 
         self.version = http.HttpVersion.Http2
@@ -73,17 +88,23 @@ def _make_connection_future(connection: _FakeConnection) -> Future[_FakeConnecti
     return fut
 
 
-def _make_signed_future() -> Future[Any]:
+def _make_signed_future(*, signature_hex: str = _INITIAL_SIGNATURE_HEX) -> Future[Any]:
     fut: Future[Any] = Future()
     signed_request = MagicMock()
-    signed_request.headers = [("authorization", "AWS4-HMAC-SHA256 ...")]
+    auth_value = (
+        "AWS4-HMAC-SHA256 "
+        "Credential=AKIA.../20260501/us-west-2/polly/aws4_request, "
+        "SignedHeaders=host;x-amz-date, "
+        f"Signature={signature_hex}"
+    )
+    signed_request.headers = _FakeHeaders([("authorization", auth_value)])
     fut.set_result(signed_request)
     return fut
 
 
 @pytest.mark.asyncio
-async def test_stream_request_yields_response_chunks() -> None:
-    """`stream_request` yields each body chunk delivered by the connection."""
+async def test_open_stream_returns_handle_with_response_chunks() -> None:
+    """`open_stream` returns a handle whose `response_chunks` yields each delivered chunk."""
     chunks = [b"first-chunk", b"second-chunk"]
     connection = _FakeConnection(status_code=200, chunks=chunks)
 
@@ -97,25 +118,22 @@ async def test_stream_request_yields_response_chunks() -> None:
         patch.object(_http2, "AwsCredentialsProvider"),
         patch.object(_http2, "AwsSigningConfig"),
     ):
-        received = [
-            chunk
-            async for chunk in _http2.stream_request(
-                url="https://polly.eu-west-1.amazonaws.com/v1/speech-streams",
-                method="POST",
-                headers={"Content-Type": "application/vnd.amazon.eventstream"},
-                body=b"request-body",
-                region="eu-west-1",
-                service="polly",
-            )
-        ]
+        handle = await _http2.open_stream(
+            url="https://polly.us-west-2.amazonaws.com/v1/synthesisStream",
+            method="POST",
+            headers={"x-amzn-Engine": "generative"},
+            region="us-west-2",
+            service="polly",
+        )
+        received = [chunk async for chunk in handle.response_chunks]
 
     assert received == chunks
 
 
 @pytest.mark.asyncio
-async def test_stream_request_raises_on_non_2xx() -> None:
-    """`stream_request` raises RuntimeError when the response status is not 2xx."""
-    connection = _FakeConnection(status_code=400, chunks=[b"error-body"])
+async def test_open_stream_exposes_writable_body_channel() -> None:
+    """`open_stream` returns a `BufferableByteStream` body the caller can append to."""
+    connection = _FakeConnection(status_code=200, chunks=[])
 
     with (
         patch.object(
@@ -127,15 +145,97 @@ async def test_stream_request_raises_on_non_2xx() -> None:
         patch.object(_http2, "AwsCredentialsProvider"),
         patch.object(_http2, "AwsSigningConfig"),
     ):
-        gen = _http2.stream_request(
-            url="https://polly.eu-west-1.amazonaws.com/v1/speech-streams",
+        handle = await _http2.open_stream(
+            url="https://polly.us-west-2.amazonaws.com/v1/synthesisStream",
             method="POST",
-            headers={"Content-Type": "application/vnd.amazon.eventstream"},
-            body=b"request-body",
-            region="eu-west-1",
+            headers={"x-amzn-Engine": "generative"},
+            region="us-west-2",
             service="polly",
         )
 
-        with pytest.raises(RuntimeError, match="400"):
-            async for _ in gen:
-                pass
+    assert isinstance(handle.body, BufferableByteStream)
+    written = handle.body.write(b"signed-event-bytes")
+    assert written == len(b"signed-event-bytes")
+
+
+@pytest.mark.asyncio
+async def test_open_stream_extracts_initial_signature_from_authorization() -> None:
+    """`initial_signature` is the 32 raw bytes parsed from the `Signature=...` field."""
+    connection = _FakeConnection(status_code=200, chunks=[])
+
+    with (
+        patch.object(
+            _http2.HttpClientConnection,
+            "new",
+            return_value=_make_connection_future(connection),
+        ),
+        patch.object(_http2, "aws_sign_request", return_value=_make_signed_future()),
+        patch.object(_http2, "AwsCredentialsProvider"),
+        patch.object(_http2, "AwsSigningConfig"),
+    ):
+        handle = await _http2.open_stream(
+            url="https://polly.us-west-2.amazonaws.com/v1/synthesisStream",
+            method="POST",
+            headers={"x-amzn-Engine": "generative"},
+            region="us-west-2",
+            service="polly",
+        )
+
+    assert handle.initial_signature == bytes.fromhex(_INITIAL_SIGNATURE_HEX)
+
+
+@pytest.mark.asyncio
+async def test_open_stream_raises_on_non_2xx() -> None:
+    """`open_stream` raises RuntimeError when the response status is not 2xx."""
+    connection = _FakeConnection(status_code=400, chunks=[b"error-body"])
+
+    with (
+        patch.object(
+            _http2.HttpClientConnection,
+            "new",
+            return_value=_make_connection_future(connection),
+        ),
+        patch.object(_http2, "aws_sign_request", return_value=_make_signed_future()),
+        patch.object(_http2, "AwsCredentialsProvider"),
+        patch.object(_http2, "AwsSigningConfig"),
+        pytest.raises(RuntimeError, match="400"),
+    ):
+        await _http2.open_stream(
+            url="https://polly.us-west-2.amazonaws.com/v1/synthesisStream",
+            method="POST",
+            headers={"x-amzn-Engine": "generative"},
+            region="us-west-2",
+            service="polly",
+        )
+
+
+@pytest.mark.asyncio
+async def test_open_stream_raises_when_authorization_lacks_signature_field() -> None:
+    """If SigV4 signing produces a malformed Authorization header, `open_stream` raises."""
+    connection = _FakeConnection(status_code=200, chunks=[])
+
+    bad_signed: Future[Any] = Future()
+    bad_signed_request = MagicMock()
+    bad_signed_request.headers = _FakeHeaders(
+        [("authorization", "AWS4-HMAC-SHA256 ...no-signature...")]
+    )
+    bad_signed.set_result(bad_signed_request)
+
+    with (
+        patch.object(
+            _http2.HttpClientConnection,
+            "new",
+            return_value=_make_connection_future(connection),
+        ),
+        patch.object(_http2, "aws_sign_request", return_value=bad_signed),
+        patch.object(_http2, "AwsCredentialsProvider"),
+        patch.object(_http2, "AwsSigningConfig"),
+        pytest.raises(RuntimeError, match="Signature="),
+    ):
+        await _http2.open_stream(
+            url="https://polly.us-west-2.amazonaws.com/v1/synthesisStream",
+            method="POST",
+            headers={"x-amzn-Engine": "generative"},
+            region="us-west-2",
+            service="polly",
+        )
