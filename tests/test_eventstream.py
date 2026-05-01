@@ -1,6 +1,7 @@
 """Test the event-stream parser wrapper."""
 
 import binascii
+import datetime
 import struct
 
 import pytest
@@ -157,3 +158,72 @@ def test_encode_message_matches_synthetic_builder() -> None:
     actual = encode_message(headers, payload)
 
     assert actual == expected
+
+
+def test_encode_message_round_trips_bytes_header() -> None:
+    """`encode_message` accepts a bytes-typed header (type 6) and the parser decodes it back."""
+    chunk_signature = bytes(range(32))
+    headers: dict[str, str | bytes | datetime.datetime] = {
+        ":chunk-signature": chunk_signature,
+    }
+    payload = b"inner-event-bytes"
+
+    encoded = encode_message(headers, payload)
+
+    parser = EventStreamParser()
+    messages = parser.feed(encoded)
+
+    assert len(messages) == 1
+    decoded_headers = dict(messages[0].headers.items())
+    assert decoded_headers[":chunk-signature"] == chunk_signature
+    assert messages[0].payload == payload
+
+
+def test_encode_message_round_trips_datetime_header() -> None:
+    """`encode_message` accepts a tz-aware datetime header (type 8) and the parser decodes it."""
+    when = datetime.datetime(2026, 5, 1, 12, 30, 45, tzinfo=datetime.UTC)
+    headers: dict[str, str | bytes | datetime.datetime] = {":date": when}
+    payload = b""
+
+    encoded = encode_message(headers, payload)
+
+    parser = EventStreamParser()
+    messages = parser.feed(encoded)
+
+    assert len(messages) == 1
+    decoded_headers = dict(messages[0].headers.items())
+    # botocore decodes timestamp headers as int (milliseconds since UTC epoch).
+    expected_epoch_ms = int(when.timestamp() * 1000)
+    assert decoded_headers[":date"] == expected_epoch_ms
+
+
+def test_encode_message_rejects_naive_datetime_header() -> None:
+    """A datetime header without tzinfo raises, since timestamp semantics would be ambiguous."""
+    naive = datetime.datetime(2026, 5, 1, 12, 30, 45)  # noqa: DTZ001
+    headers: dict[str, str | bytes | datetime.datetime] = {":date": naive}
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        encode_message(headers, b"")
+
+
+def test_encode_message_mixes_string_bytes_and_datetime_headers() -> None:
+    """A wrapper-style message with `:date` and `:chunk-signature` round-trips correctly."""
+    when = datetime.datetime(2026, 5, 1, 12, 30, 45, tzinfo=datetime.UTC)
+    chunk_signature = b"\xaa" * 32
+    inner_bytes = b"opaque-inner-event-stream-message"
+    headers: dict[str, str | bytes | datetime.datetime] = {
+        ":date": when,
+        ":chunk-signature": chunk_signature,
+    }
+
+    encoded = encode_message(headers, inner_bytes)
+
+    parser = EventStreamParser()
+    messages = parser.feed(encoded)
+
+    assert len(messages) == 1
+    decoded_headers = dict(messages[0].headers.items())
+    assert decoded_headers[":chunk-signature"] == chunk_signature
+    expected_epoch_ms = int(when.timestamp() * 1000)
+    assert decoded_headers[":date"] == expected_epoch_ms
+    assert messages[0].payload == inner_bytes

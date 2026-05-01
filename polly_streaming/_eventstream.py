@@ -18,22 +18,27 @@ heavier than what we need here.
 from __future__ import annotations
 
 import binascii
+import datetime
 import struct
 from typing import TYPE_CHECKING
 
 from botocore.eventstream import EventStreamBuffer
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncIterator, Mapping, Sequence
 
     from botocore.eventstream import EventStreamMessage
 
-# Header value type code 7 = UTF-8 string (per the AWS event-stream spec).
+# Header value type codes per the AWS event-stream binary spec.
+_HEADER_TYPE_BYTE_ARRAY = 6
 _HEADER_TYPE_STRING = 7
+_HEADER_TYPE_TIMESTAMP = 8
 # Each prelude is 12 bytes: total_length (u32) + headers_length (u32) + crc (u32).
 _PRELUDE_LENGTH = 12
 # The trailing message CRC is 4 bytes.
 _MESSAGE_CRC_LENGTH = 4
+
+HeaderValue = str | bytes | datetime.datetime
 
 
 class EventStreamParser:
@@ -80,31 +85,46 @@ async def parse_stream(
             yield msg
 
 
-def _encode_string_header(name: str, value: str) -> bytes:
-    """Encode a single string-typed header in event-stream wire format.
+def _encode_header(name: str, value: HeaderValue) -> bytes:
+    """Encode a single header in event-stream wire format.
 
-    Layout: name_len (u8) | name | value_type (u8) | value_len (u16) | value.
+    Dispatches on the value Python type:
+        - `str`   -> type 7 (UTF-8 string), u16 length prefix.
+        - `bytes` -> type 6 (byte array), u16 length prefix.
+        - `datetime.datetime` -> type 8 (timestamp), i64 ms since UTC epoch.
+
+    Layout: name_len (u8) | name | value_type (u8) | value-encoded-bytes.
     """
     name_bytes = name.encode("utf-8")
-    value_bytes = value.encode("utf-8")
-    return (
-        bytes([len(name_bytes)])
-        + name_bytes
-        + bytes([_HEADER_TYPE_STRING])
-        + struct.pack(">H", len(value_bytes))
-        + value_bytes
-    )
+    name_prefix = bytes([len(name_bytes)]) + name_bytes
+    if isinstance(value, str):
+        value_bytes = value.encode("utf-8")
+        return (
+            name_prefix
+            + bytes([_HEADER_TYPE_STRING])
+            + struct.pack(">H", len(value_bytes))
+            + value_bytes
+        )
+    if isinstance(value, datetime.datetime):
+        if value.tzinfo is None:
+            msg = f"Header {name!r} datetime value must be timezone-aware"
+            raise ValueError(msg)
+        epoch_ms = int(value.timestamp() * 1000)
+        return name_prefix + bytes([_HEADER_TYPE_TIMESTAMP]) + struct.pack(">q", epoch_ms)
+    return name_prefix + bytes([_HEADER_TYPE_BYTE_ARRAY]) + struct.pack(">H", len(value)) + value
 
 
-def encode_message(headers: dict[str, str], payload: bytes) -> bytes:
+def encode_message(headers: Mapping[str, HeaderValue], payload: bytes) -> bytes:
     """Encode one event-stream message.
 
-    All headers are emitted as UTF-8 strings (value type 7), which is what the
-    Polly request protocol uses (``:message-type``, ``:event-type``,
-    ``:content-type``).
+    Headers are emitted with a wire type matching their Python type (see
+    `_encode_header`): string (type 7), byte_array (type 6), timestamp
+    (type 8). The Polly inbound protocol uses string headers for inner events
+    (`:message-type`, `:event-type`, `:content-type`) and bytes/timestamp for
+    the rolling-signature wrapper (`:date`, `:chunk-signature`).
 
     Args:
-        headers: Mapping of header name to string value.
+        headers: Mapping of header name to typed value.
         payload: Raw payload bytes (already JSON-encoded for ``TextEvent`` or
             empty for ``CloseStreamEvent``).
 
@@ -112,7 +132,7 @@ def encode_message(headers: dict[str, str], payload: bytes) -> bytes:
         Binary message: prelude (with prelude CRC) + headers + payload +
         trailing message CRC.
     """
-    headers_bytes = b"".join(_encode_string_header(name, value) for name, value in headers.items())
+    headers_bytes = b"".join(_encode_header(name, value) for name, value in headers.items())
     headers_length = len(headers_bytes)
     total_length = _PRELUDE_LENGTH + headers_length + len(payload) + _MESSAGE_CRC_LENGTH
 
@@ -123,7 +143,7 @@ def encode_message(headers: dict[str, str], payload: bytes) -> bytes:
     return body + struct.pack(">I", binascii.crc32(body))
 
 
-def encode_messages(messages: Sequence[tuple[dict[str, str], bytes]]) -> bytes:
+def encode_messages(messages: Sequence[tuple[Mapping[str, HeaderValue], bytes]]) -> bytes:
     """Encode a sequence of (headers, payload) tuples into one byte string.
 
     Args:
