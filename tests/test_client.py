@@ -199,3 +199,41 @@ async def test_synthesize_stream_writes_signed_events_to_body_channel(
         drained += chunk
     expected_min_messages = 3
     assert drained.count(b"\x00\x00\x00") >= expected_min_messages  # at least three frames
+
+
+@pytest.mark.asyncio
+async def test_synthesize_stream_default_use_pool_is_true(
+    patch_credentials: object,  # noqa: ARG001
+) -> None:
+    """`synthesize_stream` defaults to `use_pool=True` when the caller omits the flag."""
+    body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
+    captured: dict[str, object] = {}
+
+    async def fake_open_stream(**kwargs: object) -> StreamHandle:
+        captured.update(kwargs)
+        return _make_handle(body)
+
+    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        async for _ in synthesize_stream(text="hi", voice_id="Matthew"):
+            pass
+
+    assert captured["use_pool"] is True
+
+
+@pytest.mark.asyncio
+async def test_synthesize_stream_propagates_use_pool_false(
+    patch_credentials: object,  # noqa: ARG001
+) -> None:
+    """`synthesize_stream(use_pool=False)` forwards the flag to `open_stream`."""
+    body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
+    captured: dict[str, object] = {}
+
+    async def fake_open_stream(**kwargs: object) -> StreamHandle:
+        captured.update(kwargs)
+        return _make_handle(body)
+
+    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        async for _ in synthesize_stream(text="hi", voice_id="Matthew", use_pool=False):
+            pass
+
+    assert captured["use_pool"] is False

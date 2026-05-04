@@ -151,6 +151,7 @@ async def synthesize_stream(  # noqa: PLR0913
     language_code: str = "en-US",
     output_format: str = "mp3",
     sample_rate: str = "24000",
+    use_pool: bool = True,
 ) -> AsyncIterator[bytes]:
     """Synthesize ``text`` via Polly bidirectional streaming and yield audio chunks.
 
@@ -174,6 +175,11 @@ async def synthesize_stream(  # noqa: PLR0913
         output_format: Audio format (``"mp3"``, ``"pcm"``, ``"ogg_vorbis"``,
             ...). Default ``"mp3"``.
         sample_rate: Sample rate in Hz, as a string. Default ``"24000"``.
+        use_pool: If ``True`` (default), reuse a cached HTTP/2 connection
+            from the module-level connection pool, avoiding TLS handshake
+            and HTTP/2 settings exchange between calls to the same Polly
+            endpoint. Disable for one-shot scripts where the cache adds
+            complexity without benefit.
 
     Yields:
         Bytes of audio for each ``AudioEvent`` received from Polly, in order.
@@ -202,6 +208,7 @@ async def synthesize_stream(  # noqa: PLR0913
         headers=headers,
         region=region,
         service="polly",
+        use_pool=use_pool,
     )
 
     signer = EventSigner(signing_name="polly", region=region)

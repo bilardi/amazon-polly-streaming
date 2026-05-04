@@ -35,7 +35,7 @@ from threading import Lock
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from awscrt import http, io
+from awscrt import io
 from awscrt.auth import (
     AwsCredentialsProvider,
     AwsSignatureType,
@@ -45,9 +45,10 @@ from awscrt.auth import (
     AwsSigningConfig,
     aws_sign_request,
 )
-from awscrt.http import HttpClientConnection, HttpHeaders, HttpRequest
+from awscrt.http import HttpHeaders, HttpRequest
 
 from polly_streaming._buffered_stream import BufferableByteStream
+from polly_streaming._connection_pool import _connect, get_default_pool  # pyright: ignore[reportPrivateUsage]
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -131,33 +132,17 @@ def _path_from_url(url: str) -> tuple[str, str, int]:
 
 
 async def _open_connection(host: str, port: int) -> object:
-    """Open an HTTP/2 connection to `host:port` with ALPN negotiation."""
+    """Open a fresh HTTP/2 connection to `host:port` with throwaway resources.
+
+    Used by the `use_pool=False` path of `open_stream`. Each call allocates
+    a new event loop group, host resolver, client bootstrap and TLS context;
+    the pooled path (`_ConnectionPool.get_connection`) shares those instead.
+    """
     elg = io.EventLoopGroup(1)
     resolver = io.DefaultHostResolver(elg)
     bootstrap = io.ClientBootstrap(elg, resolver)
-
-    tls_options = io.TlsContextOptions()
-    tls_ctx = io.ClientTlsContext(tls_options)
-    tls_conn_options = tls_ctx.new_connection_options()
-    tls_conn_options.set_server_name(host)
-    tls_conn_options.set_alpn_list(["h2"])
-
-    connect_future = HttpClientConnection.new(
-        host_name=host,
-        port=port,
-        bootstrap=bootstrap,
-        socket_options=io.SocketOptions(),
-        tls_connection_options=tls_conn_options,
-    )
-    connection = await asyncio.wrap_future(connect_future)
-    if not connection.is_open():
-        msg = f"Could not open connection to {host}:{port}"
-        raise RuntimeError(msg)
-    if connection.version is not http.HttpVersion.Http2:
-        connection.close()
-        msg = f"HTTP/2 could not be negotiated: got {connection.version!r}"
-        raise RuntimeError(msg)
-    return connection
+    tls_ctx = io.ClientTlsContext(io.TlsContextOptions())
+    return await _connect(host, port, bootstrap=bootstrap, tls_ctx=tls_ctx)
 
 
 async def _sign(request: HttpRequest, region: str, service: str) -> HttpRequest:
@@ -217,13 +202,14 @@ async def _drain_response(collector: _ResponseCollector) -> AsyncIterator[bytes]
         yield chunk
 
 
-async def open_stream(
+async def open_stream(  # noqa: PLR0913
     *,
     url: str,
     method: str,
     headers: Mapping[str, str],
     region: str,
     service: str,
+    use_pool: bool = True,
 ) -> StreamHandle:
     """Open an HTTP/2 stream, SigV4-sign with empty body, return a `StreamHandle`.
 
@@ -233,6 +219,11 @@ async def open_stream(
         headers: Initial headers; SigV4 headers are added by this function.
         region: AWS region for SigV4.
         service: AWS service name for SigV4 (e.g. ``"polly"``).
+        use_pool: If ``True`` (default), reuse a cached HTTP/2 connection
+            from the module-level ``_ConnectionPool`` keyed on
+            ``(host, port)``, eliminating the TLS handshake / HTTP/2
+            settings exchange between subsequent calls to the same endpoint.
+            If ``False``, open a fresh single-use connection for this call.
 
     Returns:
         A `StreamHandle` exposing the initial signature seed, the writable
@@ -243,7 +234,10 @@ async def open_stream(
             negotiated, or the response status is not in the 2xx range.
     """
     host, path, port = _path_from_url(url)
-    connection = await _open_connection(host, port)
+    if use_pool:
+        connection = await get_default_pool().get_connection(host=host, port=port)
+    else:
+        connection = await _open_connection(host, port)
 
     body = BufferableByteStream()
     initial_headers = [(":authority", host), *headers.items()]
