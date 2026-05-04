@@ -42,7 +42,7 @@ buildtest: clean
 .PHONY: installtest # install package from testpypi in a sandbox venv and verify
 installtest:
 	uv venv --clear .installtest
-	uv pip install --python .installtest/bin/python --upgrade --index-url https://test.pypi.org/simple/ --no-deps $(PACKAGE_NAME)
+	uv pip install --python .installtest/bin/python --upgrade --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ $(PACKAGE_NAME)
 	.installtest/bin/python -c "import $(LIBRARY_NAME); print($(LIBRARY_NAME).__version__)"
 	rm -rf .installtest
 
