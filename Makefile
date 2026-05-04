@@ -69,7 +69,6 @@ patch:
 
 release:
 	uv run bump-my-version bump $(PART)
-	# git tag -f v$$(uv run python -c "from polly_streaming import __version__; print(__version__)")
 	$(MAKE) changelog
 	@echo "To publish the release to remote, run:"
 	@echo "  git push && git push --tags --force"

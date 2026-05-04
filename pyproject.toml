@@ -13,7 +13,7 @@ name = "polly-streaming"
 version = "0.1.0"
 requires-python = ">=3.13"
 description = "Amazon Polly bidirectional streaming over HTTP/2 with SigV4 (the API boto3 does not yet expose)"
-readme = "README.md"
+readme = "README.rst"
 license = { text = "MIT" }
 authors = [
   { name = "Alessandra Bilardi", email = "alessandra.bilardi@gmail.com" },
@@ -37,6 +37,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/bilardi/polly-streaming"
+Documentation = "https://polly-streaming.readthedocs.io/en/latest/"
 Repository = "https://github.com/bilardi/polly-streaming"
 Issues = "https://github.com/bilardi/polly-streaming/issues"
 
@@ -50,6 +51,8 @@ dev = [
   "pytest",
   "pytest-asyncio",
   "ruff",
+  "sphinx",
+  "sphinx-rtd-theme",
   "twine",
 ]
 
@@ -187,6 +190,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["D104"]
+"docs/**" = ["INP001"]
 "tests/**" = ["ANN", "INP001", "S101"]
 
 [tool.ruff.format]

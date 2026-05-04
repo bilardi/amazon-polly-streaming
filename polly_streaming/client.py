@@ -146,7 +146,7 @@ async def synthesize_stream(  # noqa: PLR0913
     *,
     text: str,
     voice_id: str,
-    region: str = "us-west-2",
+    region: str = "eu-central-1",
     engine: str = "generative",
     language_code: str = "en-US",
     output_format: str = "mp3",
@@ -165,7 +165,9 @@ async def synthesize_stream(  # noqa: PLR0913
         voice_id: Polly voice id (must be a generative voice supporting
             bidirectional streaming, e.g. ``"Matthew"``).
         region: AWS region for the Polly endpoint. Bidirectional streaming is
-            available in a subset of regions; default ``us-west-2``.
+            available in a subset of regions; default ``eu-central-1``
+            (Frankfurt, the closest European region with bidirectional
+            streaming support at the time of writing).
         engine: Polly engine name. Currently only ``"generative"`` is
             supported by the bidirectional streaming API.
         language_code: BCP-47 language code (only used for bilingual voices).

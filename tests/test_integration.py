@@ -25,7 +25,7 @@ async def test_synthesize_stream_returns_audio_from_real_polly() -> None:
     async for chunk in synthesize_stream(
         text="hello world, how are you today",
         voice_id="Matthew",
-        region="us-west-2",
+        region="eu-central-1",
         engine="generative",
         language_code="en-US",
         output_format="mp3",
