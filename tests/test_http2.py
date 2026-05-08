@@ -8,15 +8,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from polly_streaming import _connection_pool, _http2
+from polly_streaming import _http2
 from polly_streaming._buffered_stream import BufferableByteStream
-from polly_streaming._connection_pool import _ConnectionPool
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 _INITIAL_SIGNATURE_HEX = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-_EXPECTED_FRESH_CONNECT_CALLS = 2
 
 
 class _FakeHeaders:
@@ -65,12 +63,6 @@ class _FakeConnection:
     def __init__(self, status_code: int, chunks: list[bytes]) -> None:
         self._status_code = status_code
         self._chunks = chunks
-        from awscrt import http  # noqa: PLC0415
-
-        self.version = http.HttpVersion.Http2
-
-    def is_open(self) -> bool:
-        return True
 
     def request(
         self,
@@ -79,15 +71,6 @@ class _FakeConnection:
         on_body: Callable[..., None],
     ) -> _FakeStream:
         return _FakeStream(on_headers, on_body, self._status_code, self._chunks)
-
-    def close(self) -> None:
-        return None
-
-
-def _make_connection_future(connection: _FakeConnection) -> Future[_FakeConnection]:
-    fut: Future[_FakeConnection] = Future()
-    fut.set_result(connection)
-    return fut
 
 
 def _make_signed_future(*, signature_hex: str = _INITIAL_SIGNATURE_HEX) -> Future[Any]:
@@ -111,11 +94,6 @@ async def test_open_stream_returns_handle_with_response_chunks() -> None:
     connection = _FakeConnection(status_code=200, chunks=chunks)
 
     with (
-        patch.object(
-            _connection_pool.HttpClientConnection,
-            "new",
-            return_value=_make_connection_future(connection),
-        ),
         patch.object(_http2, "aws_sign_request", return_value=_make_signed_future()),
         patch.object(_http2, "AwsCredentialsProvider"),
         patch.object(_http2, "AwsSigningConfig"),
@@ -126,7 +104,7 @@ async def test_open_stream_returns_handle_with_response_chunks() -> None:
             headers={"x-amzn-Engine": "generative"},
             region="us-west-2",
             service="polly",
-            use_pool=False,
+            connection=connection,
         )
         received = [chunk async for chunk in handle.response_chunks]
 
@@ -139,11 +117,6 @@ async def test_open_stream_exposes_writable_body_channel() -> None:
     connection = _FakeConnection(status_code=200, chunks=[])
 
     with (
-        patch.object(
-            _connection_pool.HttpClientConnection,
-            "new",
-            return_value=_make_connection_future(connection),
-        ),
         patch.object(_http2, "aws_sign_request", return_value=_make_signed_future()),
         patch.object(_http2, "AwsCredentialsProvider"),
         patch.object(_http2, "AwsSigningConfig"),
@@ -154,7 +127,7 @@ async def test_open_stream_exposes_writable_body_channel() -> None:
             headers={"x-amzn-Engine": "generative"},
             region="us-west-2",
             service="polly",
-            use_pool=False,
+            connection=connection,
         )
 
     assert isinstance(handle.body, BufferableByteStream)
@@ -168,11 +141,6 @@ async def test_open_stream_extracts_initial_signature_from_authorization() -> No
     connection = _FakeConnection(status_code=200, chunks=[])
 
     with (
-        patch.object(
-            _connection_pool.HttpClientConnection,
-            "new",
-            return_value=_make_connection_future(connection),
-        ),
         patch.object(_http2, "aws_sign_request", return_value=_make_signed_future()),
         patch.object(_http2, "AwsCredentialsProvider"),
         patch.object(_http2, "AwsSigningConfig"),
@@ -183,7 +151,7 @@ async def test_open_stream_extracts_initial_signature_from_authorization() -> No
             headers={"x-amzn-Engine": "generative"},
             region="us-west-2",
             service="polly",
-            use_pool=False,
+            connection=connection,
         )
 
     assert handle.initial_signature == bytes.fromhex(_INITIAL_SIGNATURE_HEX)
@@ -195,11 +163,6 @@ async def test_open_stream_raises_on_non_2xx() -> None:
     connection = _FakeConnection(status_code=400, chunks=[b"error-body"])
 
     with (
-        patch.object(
-            _connection_pool.HttpClientConnection,
-            "new",
-            return_value=_make_connection_future(connection),
-        ),
         patch.object(_http2, "aws_sign_request", return_value=_make_signed_future()),
         patch.object(_http2, "AwsCredentialsProvider"),
         patch.object(_http2, "AwsSigningConfig"),
@@ -211,7 +174,7 @@ async def test_open_stream_raises_on_non_2xx() -> None:
             headers={"x-amzn-Engine": "generative"},
             region="us-west-2",
             service="polly",
-            use_pool=False,
+            connection=connection,
         )
 
 
@@ -228,11 +191,6 @@ async def test_open_stream_raises_when_authorization_lacks_signature_field() -> 
     bad_signed.set_result(bad_signed_request)
 
     with (
-        patch.object(
-            _connection_pool.HttpClientConnection,
-            "new",
-            return_value=_make_connection_future(connection),
-        ),
         patch.object(_http2, "aws_sign_request", return_value=bad_signed),
         patch.object(_http2, "AwsCredentialsProvider"),
         patch.object(_http2, "AwsSigningConfig"),
@@ -244,78 +202,5 @@ async def test_open_stream_raises_when_authorization_lacks_signature_field() -> 
             headers={"x-amzn-Engine": "generative"},
             region="us-west-2",
             service="polly",
-            use_pool=False,
+            connection=connection,
         )
-
-
-@pytest.mark.asyncio
-async def test_open_stream_with_pool_reuses_connection_across_calls() -> None:
-    """`open_stream(use_pool=True)` reuses the same connection on a second call."""
-    connection = _FakeConnection(status_code=200, chunks=[])
-    pool = _ConnectionPool(max_size=4)
-    connect_calls = 0
-
-    async def fake_connect(*_args: Any, **_kwargs: Any) -> _FakeConnection:
-        nonlocal connect_calls
-        connect_calls += 1
-        return connection
-
-    def fresh_signed(*_args: Any, **_kwargs: Any) -> Future[Any]:
-        return _make_signed_future()
-
-    with (
-        patch.object(_http2, "get_default_pool", return_value=pool),
-        patch.object(pool, "_ensure_resources", return_value=(MagicMock(), MagicMock())),
-        patch.object(_connection_pool, "_connect", side_effect=fake_connect),
-        patch.object(_http2, "aws_sign_request", side_effect=fresh_signed),
-        patch.object(_http2, "AwsCredentialsProvider"),
-        patch.object(_http2, "AwsSigningConfig"),
-    ):
-        for _ in range(2):
-            handle = await _http2.open_stream(
-                url="https://polly.us-west-2.amazonaws.com/v1/synthesisStream",
-                method="POST",
-                headers={"x-amzn-Engine": "generative"},
-                region="us-west-2",
-                service="polly",
-                use_pool=True,
-            )
-            async for _chunk in handle.response_chunks:
-                pass
-
-    assert connect_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_open_stream_without_pool_opens_fresh_connection_each_call() -> None:
-    """`open_stream(use_pool=False)` opens a new connection on every call."""
-    connection = _FakeConnection(status_code=200, chunks=[])
-    new_calls = 0
-
-    def fake_new(*_args: Any, **_kwargs: Any) -> Future[_FakeConnection]:
-        nonlocal new_calls
-        new_calls += 1
-        return _make_connection_future(connection)
-
-    def fresh_signed(*_args: Any, **_kwargs: Any) -> Future[Any]:
-        return _make_signed_future()
-
-    with (
-        patch.object(_connection_pool.HttpClientConnection, "new", side_effect=fake_new),
-        patch.object(_http2, "aws_sign_request", side_effect=fresh_signed),
-        patch.object(_http2, "AwsCredentialsProvider"),
-        patch.object(_http2, "AwsSigningConfig"),
-    ):
-        for _ in range(2):
-            handle = await _http2.open_stream(
-                url="https://polly.us-west-2.amazonaws.com/v1/synthesisStream",
-                method="POST",
-                headers={"x-amzn-Engine": "generative"},
-                region="us-west-2",
-                service="polly",
-                use_pool=False,
-            )
-            async for _chunk in handle.response_chunks:
-                pass
-
-    assert new_calls == _EXPECTED_FRESH_CONNECT_CALLS

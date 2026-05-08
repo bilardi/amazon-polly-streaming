@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -59,6 +60,17 @@ def _make_handle(response_body: bytes) -> StreamHandle:
     )
 
 
+@asynccontextmanager
+async def _fake_lease() -> AsyncIterator[MagicMock]:
+    """Yield a dummy connection mock without any awscrt I/O."""
+    yield MagicMock()
+
+
+def _fake_acquire(*_args: object, **_kwargs: object) -> object:
+    """Return a fresh dummy lease each time `_acquire_polly_connection` is called."""
+    return _fake_lease()
+
+
 @pytest.fixture
 def patch_credentials() -> object:
     """Bypass the real botocore credential chain in unit tests."""
@@ -69,9 +81,18 @@ def patch_credentials() -> object:
         yield fixture
 
 
+@pytest.fixture
+def patch_acquire(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Patch `_acquire_polly_connection` to skip awscrt I/O and yield a dummy connection."""
+    mock = MagicMock(side_effect=_fake_acquire)
+    monkeypatch.setattr("polly_streaming.client._acquire_polly_connection", mock)
+    return mock
+
+
 @pytest.mark.asyncio
 async def test_synthesize_stream_yields_audio_chunks_from_audio_events(
     patch_credentials: object,  # noqa: ARG001
+    patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
     """`synthesize_stream` yields the payload of each AudioEvent in order."""
     body = encode_messages(
@@ -94,6 +115,7 @@ async def test_synthesize_stream_yields_audio_chunks_from_audio_events(
 @pytest.mark.asyncio
 async def test_synthesize_stream_skips_non_audio_event_messages(
     patch_credentials: object,  # noqa: ARG001
+    patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
     """`synthesize_stream` does not yield non-AudioEvent event messages."""
     body = encode_messages(
@@ -116,6 +138,7 @@ async def test_synthesize_stream_skips_non_audio_event_messages(
 @pytest.mark.asyncio
 async def test_synthesize_stream_raises_on_non_event_message(
     patch_credentials: object,  # noqa: ARG001
+    patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
     """`synthesize_stream` raises `PollyStreamError` when `:message-type` is not `event`."""
     body = encode_message(_NON_EVENT_HEADERS, b'{"message": "boom"}')
@@ -134,6 +157,7 @@ async def test_synthesize_stream_raises_on_non_event_message(
 @pytest.mark.asyncio
 async def test_synthesize_stream_passes_voice_config_in_headers(
     patch_credentials: object,  # noqa: ARG001
+    patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
     """`synthesize_stream` forwards voice/engine/format/rate as `x-amzn-*` headers."""
     body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
@@ -173,6 +197,7 @@ async def test_synthesize_stream_passes_voice_config_in_headers(
 @pytest.mark.asyncio
 async def test_synthesize_stream_writes_signed_events_to_body_channel(
     patch_credentials: object,  # noqa: ARG001
+    patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
     """`synthesize_stream` writes wrapper-framed events to the request body channel."""
     body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
@@ -204,36 +229,38 @@ async def test_synthesize_stream_writes_signed_events_to_body_channel(
 @pytest.mark.asyncio
 async def test_synthesize_stream_default_use_pool_is_true(
     patch_credentials: object,  # noqa: ARG001
+    patch_acquire: MagicMock,
 ) -> None:
     """`synthesize_stream` defaults to `use_pool=True` when the caller omits the flag."""
     body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
-    captured: dict[str, object] = {}
 
-    async def fake_open_stream(**kwargs: object) -> StreamHandle:
-        captured.update(kwargs)
+    async def fake_open_stream(**_kwargs: object) -> StreamHandle:
         return _make_handle(body)
 
     with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
         async for _ in synthesize_stream(text="hi", voice_id="Matthew"):
             pass
 
-    assert captured["use_pool"] is True
+    patch_acquire.assert_called_once()
+    _args, kwargs = patch_acquire.call_args
+    assert kwargs["use_pool"] is True
 
 
 @pytest.mark.asyncio
 async def test_synthesize_stream_propagates_use_pool_false(
     patch_credentials: object,  # noqa: ARG001
+    patch_acquire: MagicMock,
 ) -> None:
-    """`synthesize_stream(use_pool=False)` forwards the flag to `open_stream`."""
+    """`synthesize_stream(use_pool=False)` forwards the flag to `_acquire_polly_connection`."""
     body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
-    captured: dict[str, object] = {}
 
-    async def fake_open_stream(**kwargs: object) -> StreamHandle:
-        captured.update(kwargs)
+    async def fake_open_stream(**_kwargs: object) -> StreamHandle:
         return _make_handle(body)
 
     with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
         async for _ in synthesize_stream(text="hi", voice_id="Matthew", use_pool=False):
             pass
 
-    assert captured["use_pool"] is False
+    patch_acquire.assert_called_once()
+    _args, kwargs = patch_acquire.call_args
+    assert kwargs["use_pool"] is False

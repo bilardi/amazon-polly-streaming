@@ -45,10 +45,10 @@ from awscrt.auth import (
     AwsSigningConfig,
     aws_sign_request,
 )
-from awscrt.http import HttpHeaders, HttpRequest
+from awscrt.http import HttpClientConnection, HttpHeaders, HttpRequest
 
 from polly_streaming._buffered_stream import BufferableByteStream
-from polly_streaming._connection_pool import _connect, get_default_pool  # pyright: ignore[reportPrivateUsage]
+from polly_streaming._connection_pool import _connect  # pyright: ignore[reportPrivateUsage]
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -131,12 +131,12 @@ def _path_from_url(url: str) -> tuple[str, str, int]:
     return parsed.hostname, path, port
 
 
-async def _open_connection(host: str, port: int) -> object:
+async def _open_connection(host: str, port: int) -> HttpClientConnection:  # pyright: ignore[reportUnusedFunction]
     """Open a fresh HTTP/2 connection to `host:port` with throwaway resources.
 
-    Used by the `use_pool=False` path of `open_stream`. Each call allocates
+    Used by the no-pool path of `client.synthesize_stream`. Each call allocates
     a new event loop group, host resolver, client bootstrap and TLS context;
-    the pooled path (`_ConnectionPool.get_connection`) shares those instead.
+    the pooled path (`_ConnectionPool.acquire_connection`) shares those instead.
     """
     elg = io.EventLoopGroup(1)
     resolver = io.DefaultHostResolver(elg)
@@ -209,9 +209,14 @@ async def open_stream(  # noqa: PLR0913
     headers: Mapping[str, str],
     region: str,
     service: str,
-    use_pool: bool = True,
+    connection: HttpClientConnection,
 ) -> StreamHandle:
-    """Open an HTTP/2 stream, SigV4-sign with empty body, return a `StreamHandle`.
+    """Open an HTTP/2 stream on `connection`, SigV4-sign with empty body, return a `StreamHandle`.
+
+    The caller owns the connection lifecycle: pass either a pooled connection
+    leased from ``_ConnectionPool.acquire_connection`` (recommended for
+    repeated calls to the same endpoint, to amortize TLS/H2 setup) or a
+    one-shot connection from ``_open_connection``.
 
     Args:
         url: Full HTTPS URL of the streaming endpoint.
@@ -219,25 +224,18 @@ async def open_stream(  # noqa: PLR0913
         headers: Initial headers; SigV4 headers are added by this function.
         region: AWS region for SigV4.
         service: AWS service name for SigV4 (e.g. ``"polly"``).
-        use_pool: If ``True`` (default), reuse a cached HTTP/2 connection
-            from the module-level ``_ConnectionPool`` keyed on
-            ``(host, port)``, eliminating the TLS handshake / HTTP/2
-            settings exchange between subsequent calls to the same endpoint.
-            If ``False``, open a fresh single-use connection for this call.
+        connection: Open HTTP/2 connection on which to issue the request.
+            The caller retains ownership and is responsible for closing or
+            returning it to the pool.
 
     Returns:
         A `StreamHandle` exposing the initial signature seed, the writable
         body channel, and an async iterator over response body chunks.
 
     Raises:
-        RuntimeError: if the connection cannot be opened, HTTP/2 cannot be
-            negotiated, or the response status is not in the 2xx range.
+        RuntimeError: if the response status is not in the 2xx range.
     """
-    host, path, port = _path_from_url(url)
-    if use_pool:
-        connection = await get_default_pool().get_connection(host=host, port=port)
-    else:
-        connection = await _open_connection(host, port)
+    host, path, _port = _path_from_url(url)
 
     body = BufferableByteStream()
     initial_headers = [(":authority", host), *headers.items()]

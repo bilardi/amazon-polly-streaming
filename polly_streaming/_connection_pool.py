@@ -1,12 +1,21 @@
-"""HTTP/2 connection pool for `polly-streaming`.
+"""HTTP/2 connection pool for `polly-streaming` with multi-connection lease semantics.
 
-Eliminates the TLS handshake, ALPN h2 negotiation, and HTTP/2 SETTINGS
-exchange between subsequent calls to the same Polly endpoint. The pool is
-keyed on ``(host, port)``: a cached ``HttpClientConnection`` is returned if
-still open, otherwise a new one is opened (recovering from server-side idle
-timeouts and network blips). The underlying AWS Common Runtime resources
-(event loop group, host resolver, client bootstrap, TLS context) are shared
-across all entries and allocated lazily on the first connect.
+Eliminates the TLS handshake, ALPN h2 negotiation, and HTTP/2 SETTINGS exchange
+between subsequent calls to the same Polly endpoint, while supporting fan-out:
+multiple concurrent leases on the same ``(host, port)`` get distinct underlying
+``HttpClientConnection`` instances, up to ``max_size_per_key``.
+
+The Polly bidirectional streaming endpoint advertises one active stream per
+HTTP/2 connection, so a single shared connection cannot serve more than one
+synthesis call at a time. The pool therefore keeps a per-key list of
+connections: idle entries are reused by subsequent acquires (preserving the
+TLS/H2 cache benefit), and concurrent leases each get their own connection.
+When the per-key cap is reached, a further acquire waits on a Condition until
+a release frees a slot.
+
+The underlying AWS Common Runtime resources (event loop group, host resolver,
+client bootstrap, TLS context) are shared across all entries and allocated
+lazily on the first connect.
 
 Pattern inspired by the AWS-maintained ``amazon-transcribe-streaming-sdk``
 (``AwsCrtHttpSessionManager._connections`` in
@@ -22,12 +31,16 @@ Pattern inspired by the AWS-maintained ``amazon-transcribe-streaming-sdk``
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 from awscrt import http, io
 from awscrt.http import HttpClientConnection
 
-_DEFAULT_MAX_SIZE = 4
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
+_DEFAULT_MAX_SIZE_PER_KEY = 8
 
 
 async def _connect(
@@ -80,26 +93,30 @@ async def _connect(
 
 
 class _ConnectionPool:
-    """Bounded LRU pool of HTTP/2 connections keyed on ``(host, port)``.
+    """Bounded pool of HTTP/2 connections keyed on ``(host, port)``, with leases.
 
-    The pool caches up to ``max_size`` open connections. ``get_connection``
-    returns the cached entry for a key if it is still open; otherwise it
-    opens a fresh one and inserts it, evicting the least recently used
-    entry when the cap is exceeded. Concurrent ``get_connection`` calls for
-    the same key are serialised via a per-key ``asyncio.Lock`` so at most
-    one underlying connect runs per key at any time, while different keys
-    proceed in parallel.
+    The pool keeps up to ``max_size_per_key`` connections per key. Each acquire
+    grants exclusive use of one connection (a "lease") for the duration of an
+    ``async with acquire_connection(...)`` block. Idle connections are reused
+    by subsequent acquires; concurrent acquires on the same key each get their
+    own connection (opening fresh ones up to the cap).
+
+    A single ``asyncio.Condition`` serializes pool state mutations and signals
+    waiters when a slot frees up. The lock is held only over in-memory state
+    updates; ``_connect`` runs outside the lock so different keys (and even
+    different acquires on the same key) connect in parallel.
 
     The underlying awscrt resources (event loop group, host resolver,
     client bootstrap, TLS context) are shared across every cached
     connection and allocated lazily on the first connect.
     """
 
-    def __init__(self, *, max_size: int = _DEFAULT_MAX_SIZE) -> None:
-        self._max_size = max_size
-        self._connections: OrderedDict[tuple[str, int], HttpClientConnection] = OrderedDict()
-        self._key_locks: dict[tuple[str, int], asyncio.Lock] = {}
-        self._global_lock = asyncio.Lock()
+    def __init__(self, *, max_size_per_key: int = _DEFAULT_MAX_SIZE_PER_KEY) -> None:
+        self._max_size_per_key = max_size_per_key
+        self._idle: dict[tuple[str, int], list[HttpClientConnection]] = {}
+        self._in_use: dict[tuple[str, int], int] = {}
+        self._cond = asyncio.Condition()
+        self._closed = False
         self._bootstrap: io.ClientBootstrap | None = None
         self._tls_ctx: io.ClientTlsContext | None = None
         # Hold refs to event loop group and resolver so they are not GC'd
@@ -118,54 +135,87 @@ class _ConnectionPool:
             self._tls_ctx = io.ClientTlsContext(io.TlsContextOptions())
         return self._bootstrap, self._tls_ctx
 
-    async def _key_lock(self, key: tuple[str, int]) -> asyncio.Lock:
-        """Return the asyncio Lock for ``key``, creating it on first use."""
-        async with self._global_lock:
-            lock = self._key_locks.get(key)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._key_locks[key] = lock
-            return lock
+    @asynccontextmanager
+    async def acquire_connection(
+        self, *, host: str, port: int
+    ) -> AsyncGenerator[HttpClientConnection]:
+        """Acquire an exclusive lease on an HTTP/2 connection for ``(host, port)``.
 
-    async def get_connection(self, *, host: str, port: int) -> HttpClientConnection:
-        """Return a cached open connection for ``(host, port)``, or open one.
+        On entry, returns either a cached idle connection or a freshly opened
+        one (up to ``max_size_per_key`` total per key). If the cap is reached,
+        the call waits until a concurrent lease releases its connection. On
+        exit, the connection returns to the idle list (or is closed if it has
+        gone stale or the pool was closed in the meantime).
 
         Args:
             host: Hostname.
             port: TCP port.
 
-        Returns:
-            An open ``HttpClientConnection`` ready to accept new HTTP/2
-            streams via ``connection.request(...)``.
+        Yields:
+            An open ``HttpClientConnection`` ready to accept a new HTTP/2
+            stream via ``connection.request(...)``.
 
         Raises:
-            RuntimeError: if no cached connection is open and a fresh one
-                cannot be opened.
+            RuntimeError: if no connection slot is available and a fresh
+                connect cannot be opened.
         """
         key = (host, port)
-        lock = await self._key_lock(key)
-        async with lock:
-            existing = self._connections.get(key)
-            if existing is not None and existing.is_open():
-                self._connections.move_to_end(key)
-                return existing
-            if existing is not None:
-                self._connections.pop(key, None)
-                existing.close()
+        connection = await self._acquire(key)
+        try:
+            yield connection
+        finally:
+            await self._release(key, connection)
+
+    async def _acquire(self, key: tuple[str, int]) -> HttpClientConnection:
+        """Reserve a slot for ``key`` and return an open connection."""
+        async with self._cond:
+            while True:
+                idle_list = self._idle.get(key, [])
+                while idle_list:
+                    candidate = idle_list.pop()
+                    if candidate.is_open():
+                        self._in_use[key] = self._in_use.get(key, 0) + 1
+                        return candidate
+                    candidate.close()
+                count = self._in_use.get(key, 0)
+                if count < self._max_size_per_key:
+                    self._in_use[key] = count + 1
+                    break
+                await self._cond.wait()
+        try:
             bootstrap, tls_ctx = self._ensure_resources()
-            connection = await _connect(host, port, bootstrap=bootstrap, tls_ctx=tls_ctx)
-            self._connections[key] = connection
-            while len(self._connections) > self._max_size:
-                _, evicted = self._connections.popitem(last=False)
-                evicted.close()
-            return connection
+            return await _connect(key[0], key[1], bootstrap=bootstrap, tls_ctx=tls_ctx)
+        except BaseException:
+            async with self._cond:
+                self._in_use[key] = max(0, self._in_use.get(key, 0) - 1)
+                self._cond.notify_all()
+            raise
+
+    async def _release(self, key: tuple[str, int], connection: HttpClientConnection) -> None:
+        """Return a leased connection to idle, or close it on stale/closed-pool."""
+        async with self._cond:
+            self._in_use[key] = max(0, self._in_use.get(key, 0) - 1)
+            if self._closed or not connection.is_open():
+                connection.close()
+            else:
+                self._idle.setdefault(key, []).append(connection)
+            self._cond.notify_all()
 
     async def close_all(self) -> None:
-        """Close every cached connection and clear the pool."""
-        async with self._global_lock:
-            for connection in self._connections.values():
+        """Close every idle connection and mark the pool as closed.
+
+        Connections currently leased survive until their lease releases; on
+        release they are closed (not returned to idle) because the pool is
+        flagged closed.
+        """
+        async with self._cond:
+            self._closed = True
+            idle_snapshot = list(self._idle.items())
+            self._idle.clear()
+            self._cond.notify_all()
+        for _key, conns in idle_snapshot:
+            for connection in conns:
                 connection.close()
-            self._connections.clear()
 
 
 _default_pool: _ConnectionPool | None = None

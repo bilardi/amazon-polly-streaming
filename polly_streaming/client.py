@@ -28,18 +28,27 @@ from __future__ import annotations
 
 import datetime
 import json
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 import botocore.session
 
+from polly_streaming._connection_pool import get_default_pool
 from polly_streaming._event_signer import EventSigner, EventSignerCredentials
 from polly_streaming._eventstream import encode_message, parse_stream
-from polly_streaming._http2 import open_stream
+from polly_streaming._http2 import (
+    _open_connection,  # pyright: ignore[reportPrivateUsage]
+    open_stream,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
+
+    from awscrt.http import HttpClientConnection
 
     from polly_streaming._buffered_stream import BufferableByteStream
+
+_HTTPS_PORT = 443
 
 
 class PollyStreamError(RuntimeError):
@@ -142,6 +151,25 @@ class _EventWriter:
         self._prior_signature = chunk_signature
 
 
+@asynccontextmanager
+async def _acquire_polly_connection(
+    host: str, port: int, *, use_pool: bool
+) -> AsyncGenerator[HttpClientConnection]:
+    """Yield a Polly HTTP/2 connection: a pooled lease if `use_pool`, else one-shot.
+
+    Pooled path: lease via ``_ConnectionPool.acquire_connection``, returned to
+    idle on exit. One-shot path: open a fresh single-use connection; not
+    explicitly closed on exit (matches the no-pool behaviour of 0.2.0; the
+    awscrt connection is released by GC once it goes out of scope).
+    """
+    if use_pool:
+        async with get_default_pool().acquire_connection(host=host, port=port) as connection:
+            yield connection
+    else:
+        connection = await _open_connection(host, port)
+        yield connection
+
+
 async def synthesize_stream(  # noqa: PLR0913
     *,
     text: str,
@@ -202,43 +230,44 @@ async def synthesize_stream(  # noqa: PLR0913
         "x-amzn-VoiceId": voice_id,
     }
 
-    handle = await open_stream(
-        url=url,
-        method="POST",
-        headers=headers,
-        region=region,
-        service="polly",
-        use_pool=use_pool,
-    )
+    async with _acquire_polly_connection(host, _HTTPS_PORT, use_pool=use_pool) as connection:
+        handle = await open_stream(
+            url=url,
+            method="POST",
+            headers=headers,
+            region=region,
+            service="polly",
+            connection=connection,
+        )
 
-    signer = EventSigner(signing_name="polly", region=region)
-    credentials = _resolve_event_credentials()
-    writer = _EventWriter(
-        body=handle.body,
-        signer=signer,
-        credentials=credentials,
-        initial_signature=handle.initial_signature,
-    )
-    writer.send_event(_TEXT_EVENT_HEADERS, json.dumps({"Text": text}).encode("utf-8"))
-    writer.send_event(_CLOSE_EVENT_HEADERS, b"{}")
-    writer.end_stream()
+        signer = EventSigner(signing_name="polly", region=region)
+        credentials = _resolve_event_credentials()
+        writer = _EventWriter(
+            body=handle.body,
+            signer=signer,
+            credentials=credentials,
+            initial_signature=handle.initial_signature,
+        )
+        writer.send_event(_TEXT_EVENT_HEADERS, json.dumps({"Text": text}).encode("utf-8"))
+        writer.send_event(_CLOSE_EVENT_HEADERS, b"{}")
+        writer.end_stream()
 
-    async for message in parse_stream(handle.response_chunks):
-        message_type = _header_value(message.headers, ":message-type")
-        event_type = _header_value(message.headers, ":event-type")
+        async for message in parse_stream(handle.response_chunks):
+            message_type = _header_value(message.headers, ":message-type")
+            event_type = _header_value(message.headers, ":event-type")
 
-        if message_type != "event":
-            error_message = (
-                f"Polly returned a non-event message: :message-type={message_type!r}, "
-                f"headers={message.headers!r}, "
-                f"payload={message.payload!r}"
-            )
-            raise PollyStreamError(error_message)
+            if message_type != "event":
+                error_message = (
+                    f"Polly returned a non-event message: :message-type={message_type!r}, "
+                    f"headers={message.headers!r}, "
+                    f"payload={message.payload!r}"
+                )
+                raise PollyStreamError(error_message)
 
-        if event_type == "AudioEvent":
-            yield bytes(message.payload)
-            continue
+            if event_type == "AudioEvent":
+                yield bytes(message.payload)
+                continue
 
-        # Skip non-audio events (e.g. StreamClosedEvent). Any truly fatal
-        # server error would arrive as a non-event message and is handled
-        # above.
+            # Skip non-audio events (e.g. StreamClosedEvent). Any truly fatal
+            # server error would arrive as a non-event message and is handled
+            # above.
