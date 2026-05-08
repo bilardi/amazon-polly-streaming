@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-05-08
+### 🐛 Bug Fixes
+- Install runtime deps when verifying TestPyPI install
+
+### 💼 Other
+- Release 0.3.0
+
+### 🚜 Refactor
+- Replace single-connection pool with multi-connection lease pool
+
 ## [0.2.0] - 2026-05-04
 ### 🚀 Features
 - Add HTTP/2 connection pool with use_pool flag
@@ -36,6 +46,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Scaffold polly-streaming package
 - Add py.typed marker and PyPI metadata for first release
 
+[0.3.0]: https://github.com/bilardi/polly-streaming/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/bilardi/polly-streaming/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/bilardi/polly-streaming/compare/...v0.1.0
 

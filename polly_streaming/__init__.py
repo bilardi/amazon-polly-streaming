@@ -3,4 +3,4 @@
 from polly_streaming.client import PollyStreamError, synthesize_stream
 
 __all__ = ["PollyStreamError", "synthesize_stream"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
