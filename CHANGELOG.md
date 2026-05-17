@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-05-17
+### 💼 Other
+- Release 1.0.0
+
+### 🚜 Refactor
+- Rename to amazon-polly-streaming with PollyStreamingClient API
+
+### 📚 Documentation
+- Align Sphinx docs for amazon-polly-streaming
+
+### ⚙️ Miscellaneous Tasks
+- Relicense to Apache 2.0 and add awslabs-style governance files
+
 ## [0.3.0] - 2026-05-08
 ### 🐛 Bug Fixes
 - Install runtime deps when verifying TestPyPI install
@@ -46,7 +59,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Scaffold polly-streaming package
 - Add py.typed marker and PyPI metadata for first release
 
-[0.3.0]: https://github.com/bilardi/polly-streaming/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/bilardi/polly-streaming/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/bilardi/polly-streaming/compare/...v0.1.0
+[1.0.0]: https://github.com/bilardi/amazon-polly-streaming/compare/v0.3.0...v1.0.0
+[0.3.0]: https://github.com/bilardi/amazon-polly-streaming/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/bilardi/amazon-polly-streaming/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/bilardi/amazon-polly-streaming/compare/...v0.1.0
 
