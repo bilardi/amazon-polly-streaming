@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from polly_streaming._buffered_stream import BufferableByteStream
+from amazon_polly_streaming._buffered_stream import BufferableByteStream
 
 
 def test_read_raises_blocking_io_error_when_empty_and_open() -> None:

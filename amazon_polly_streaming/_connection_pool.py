@@ -1,4 +1,4 @@
-"""HTTP/2 connection pool for `polly-streaming` with multi-connection lease semantics.
+"""HTTP/2 connection pool for `amazon-polly-streaming` with multi-connection lease semantics.
 
 Eliminates the TLS handshake, ALPN h2 negotiation, and HTTP/2 SETTINGS exchange
 between subsequent calls to the same Polly endpoint, while supporting fan-out:

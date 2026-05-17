@@ -1,22 +1,20 @@
-polly-streaming
-===============
+amazon-polly-streaming
+======================
 
 Amazon Polly bidirectional streaming over HTTP/2 with SigV4: implements `StartSpeechSynthesisStream <https://docs.aws.amazon.com/polly/latest/dg/API_StartSpeechSynthesisStream.html>`_, the Polly API that boto3 does not yet expose (only the AWS Java SDK has it).
 
-* **Async generator** interface: ``async for chunk in synthesize_stream(...)`` yields audio bytes as they arrive from Polly, with no need to wait for the full audio to be generated server-side.
+* **Async generator** interface: ``async for chunk in client.start_speech_synthesis_stream(...)`` yields audio bytes as they arrive from Polly, with no need to wait for the full audio to be generated server-side.
 * **Real bidirectional**: events sent to Polly and audio events received are framed in AWS event-stream over HTTP/2, with rolling chunk-signatures (the same scheme ``amazon-transcribe-streaming-sdk`` uses for Transcribe streaming).
 * **Typed**: PEP 561 ``py.typed`` marker; full pyright-strict surface for downstream consumers.
 
-Full documentation on `readthedocs <https://polly-streaming.readthedocs.io/en/latest/>`_.
+Full documentation on `readthedocs <https://amazon-polly-streaming.readthedocs.io/en/latest/>`_.
 
 Installation
 ############
 
-The package is currently on TestPyPI (PyPI proper release after public GitHub validation):
-
 .. code-block:: bash
 
-    pip install --index-url https://test.pypi.org/simple/ polly-streaming
+    pip install amazon-polly-streaming
 
 Quick start
 ###########
@@ -24,14 +22,14 @@ Quick start
 .. code-block:: python
 
     import asyncio
-    from polly_streaming import synthesize_stream
+    from amazon_polly_streaming import PollyStreamingClient
 
     async def main() -> None:
+        client = PollyStreamingClient(region="eu-central-1")
         audio = b""
-        async for chunk in synthesize_stream(
+        async for chunk in client.start_speech_synthesis_stream(
             text="hello world, how are you today",
             voice_id="Matthew",
-            region="eu-central-1",
             engine="generative",
             language_code="en-US",
             output_format="mp3",
@@ -55,4 +53,4 @@ Requirements
 License
 #######
 
-This package is released under the MIT license. See ``LICENSE`` for details.
+This package is released under the Apache License 2.0. See ``LICENSE`` and ``NOTICE`` for details.

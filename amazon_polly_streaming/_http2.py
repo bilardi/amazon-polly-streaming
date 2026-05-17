@@ -47,8 +47,8 @@ from awscrt.auth import (
 )
 from awscrt.http import HttpClientConnection, HttpHeaders, HttpRequest
 
-from polly_streaming._buffered_stream import BufferableByteStream
-from polly_streaming._connection_pool import _connect  # pyright: ignore[reportPrivateUsage]
+from amazon_polly_streaming._buffered_stream import BufferableByteStream
+from amazon_polly_streaming._connection_pool import _connect  # pyright: ignore[reportPrivateUsage]
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -134,8 +134,8 @@ def _path_from_url(url: str) -> tuple[str, str, int]:
 async def _open_connection(host: str, port: int) -> HttpClientConnection:  # pyright: ignore[reportUnusedFunction]
     """Open a fresh HTTP/2 connection to `host:port` with throwaway resources.
 
-    Used by the no-pool path of `client.synthesize_stream`. Each call allocates
-    a new event loop group, host resolver, client bootstrap and TLS context;
+    Used by the no-pool path of `PollyStreamingClient.start_speech_synthesis_stream`. Each
+    call allocates a new event loop group, host resolver, client bootstrap and TLS context;
     the pooled path (`_ConnectionPool.acquire_connection`) shares those instead.
     """
     elg = io.EventLoopGroup(1)

@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from polly_streaming import _connection_pool
-from polly_streaming._connection_pool import _ConnectionPool
+from amazon_polly_streaming import _connection_pool
+from amazon_polly_streaming._connection_pool import _ConnectionPool
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

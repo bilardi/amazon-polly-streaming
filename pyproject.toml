@@ -3,13 +3,13 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["polly_streaming*"]
+include = ["amazon_polly_streaming*"]
 
 [tool.setuptools.package-data]
-polly_streaming = ["py.typed"]
+amazon_polly_streaming = ["py.typed"]
 
 [project]
-name = "polly-streaming"
+name = "amazon-polly-streaming"
 version = "0.3.0"
 requires-python = ">=3.13"
 description = "Amazon Polly bidirectional streaming over HTTP/2 with SigV4 (the API boto3 does not yet expose)"
@@ -36,10 +36,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/bilardi/polly-streaming"
-Documentation = "https://polly-streaming.readthedocs.io/en/latest/"
-Repository = "https://github.com/bilardi/polly-streaming"
-Issues = "https://github.com/bilardi/polly-streaming/issues"
+Homepage = "https://github.com/bilardi/amazon-polly-streaming"
+Documentation = "https://amazon-polly-streaming.readthedocs.io/en/latest/"
+Repository = "https://github.com/bilardi/amazon-polly-streaming"
+Issues = "https://github.com/bilardi/amazon-polly-streaming/issues"
 
 [dependency-groups]
 dev = [
@@ -65,10 +65,10 @@ commit = true
 tag = true
 tag_name = "v{new_version}"
 message = "build: release {new_version}"
-tag_message = "polly-streaming {new_version}"
+tag_message = "amazon-polly-streaming {new_version}"
 
 [[tool.bumpversion.files]]
-filename = "polly_streaming/__init__.py"
+filename = "amazon_polly_streaming/__init__.py"
 search = '__version__ = "{current_version}"'
 replace = '__version__ = "{new_version}"'
 
@@ -87,7 +87,7 @@ replace = 'version = "{new_version}"'
 # ---------------------------------------------------------------------------
 [tool.git-cliff.remote.github]
 owner = "bilardi"
-repo = "polly-streaming"
+repo = "amazon-polly-streaming"
 
 [tool.git-cliff.changelog]
 header = "# Changelog\n\nAll notable changes to this project will be documented in this file.\n\nThe format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).\n\n"
@@ -192,6 +192,8 @@ ignore = [
 "__init__.py" = ["D104"]
 "docs/**" = ["INP001"]
 "tests/**" = ["ANN", "INP001", "S101"]
+# Polly API exceptions follow AWS naming (*Exception), not ruff's *Error preference.
+"amazon_polly_streaming/exceptions.py" = ["N818"]
 
 [tool.ruff.format]
 docstring-code-format = true
@@ -208,7 +210,7 @@ max-complexity = 10
 # ---------------------------------------------------------------------------
 [tool.pyright]
 exclude = ["**/__pycache__"]
-include = ["polly_streaming"]
+include = ["amazon_polly_streaming"]
 pythonVersion = "3.13"
 reportMissingTypeStubs = false
 typeCheckingMode = "strict"

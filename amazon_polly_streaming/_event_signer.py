@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import datetime
 
-    from polly_streaming._eventstream import HeaderValue
+    from amazon_polly_streaming._eventstream import HeaderValue
 
 _TIMESTAMP_FMT = "%Y%m%dT%H%M%SZ"
 _HEADER_TYPE_TIMESTAMP = 8

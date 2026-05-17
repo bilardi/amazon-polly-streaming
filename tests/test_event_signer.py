@@ -6,7 +6,7 @@ import datetime
 
 import pytest
 
-from polly_streaming._event_signer import EventSigner, EventSignerCredentials
+from amazon_polly_streaming._event_signer import EventSigner, EventSignerCredentials
 
 _FIXED_NOW = datetime.datetime(2026, 5, 1, 12, 30, 45, tzinfo=datetime.UTC)
 _TEST_CREDS = EventSignerCredentials(

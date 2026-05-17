@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from polly_streaming import _http2
-from polly_streaming._buffered_stream import BufferableByteStream
+from amazon_polly_streaming import _http2
+from amazon_polly_streaming._buffered_stream import BufferableByteStream
 
 if TYPE_CHECKING:
     from collections.abc import Callable

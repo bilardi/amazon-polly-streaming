@@ -1,4 +1,4 @@
-"""Test the public `synthesize_stream` client API."""
+"""Test the public `PollyStreamingClient` API."""
 
 from __future__ import annotations
 
@@ -8,11 +8,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from polly_streaming._buffered_stream import BufferableByteStream
-from polly_streaming._event_signer import EventSignerCredentials
-from polly_streaming._eventstream import encode_message, encode_messages
-from polly_streaming._http2 import StreamHandle
-from polly_streaming.client import PollyStreamError, synthesize_stream
+from amazon_polly_streaming import (
+    PollyStreamingClient,
+    ServiceException,
+    ServiceFailureException,
+    ServiceQuotaExceededException,
+    ThrottlingException,
+    ValidationException,
+)
+from amazon_polly_streaming._buffered_stream import BufferableByteStream
+from amazon_polly_streaming._event_signer import EventSignerCredentials
+from amazon_polly_streaming._eventstream import encode_message, encode_messages
+from amazon_polly_streaming._http2 import StreamHandle
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -25,11 +32,6 @@ _AUDIO_EVENT_HEADERS = {
 _TEXT_EVENT_HEADERS = {
     ":message-type": "event",
     ":event-type": "TextEvent",
-    ":content-type": "application/json",
-}
-_NON_EVENT_HEADERS = {
-    ":message-type": "exception",
-    ":event-type": "InternalFailureException",
     ":content-type": "application/json",
 }
 
@@ -75,7 +77,7 @@ def _fake_acquire(*_args: object, **_kwargs: object) -> object:
 def patch_credentials() -> object:
     """Bypass the real botocore credential chain in unit tests."""
     with patch(
-        "polly_streaming.client._resolve_event_credentials",
+        "amazon_polly_streaming.client._resolve_event_credentials",
         return_value=_FAKE_CREDENTIALS,
     ) as fixture:
         yield fixture
@@ -85,16 +87,16 @@ def patch_credentials() -> object:
 def patch_acquire(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """Patch `_acquire_polly_connection` to skip awscrt I/O and yield a dummy connection."""
     mock = MagicMock(side_effect=_fake_acquire)
-    monkeypatch.setattr("polly_streaming.client._acquire_polly_connection", mock)
+    monkeypatch.setattr("amazon_polly_streaming.client._acquire_polly_connection", mock)
     return mock
 
 
 @pytest.mark.asyncio
-async def test_synthesize_stream_yields_audio_chunks_from_audio_events(
+async def test_start_speech_synthesis_stream_yields_audio_chunks_from_audio_events(
     patch_credentials: object,  # noqa: ARG001
     patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
-    """`synthesize_stream` yields the payload of each AudioEvent in order."""
+    """`start_speech_synthesis_stream` yields the payload of each AudioEvent in order."""
     body = encode_messages(
         [
             (_AUDIO_EVENT_HEADERS, b"chunk_a"),
@@ -106,18 +108,24 @@ async def test_synthesize_stream_yields_audio_chunks_from_audio_events(
     async def fake_open_stream(**_: object) -> StreamHandle:
         return handle
 
-    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
-        received = [chunk async for chunk in synthesize_stream(text="hello", voice_id="Matthew")]
+    with patch("amazon_polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        client = PollyStreamingClient()
+        received = [
+            chunk
+            async for chunk in client.start_speech_synthesis_stream(
+                text="hello", voice_id="Matthew"
+            )
+        ]
 
     assert received == [b"chunk_a", b"chunk_b"]
 
 
 @pytest.mark.asyncio
-async def test_synthesize_stream_skips_non_audio_event_messages(
+async def test_start_speech_synthesis_stream_skips_non_audio_event_messages(
     patch_credentials: object,  # noqa: ARG001
     patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
-    """`synthesize_stream` does not yield non-AudioEvent event messages."""
+    """`start_speech_synthesis_stream` does not yield non-AudioEvent event messages."""
     body = encode_messages(
         [
             (_TEXT_EVENT_HEADERS, b'{"text": "ignored"}'),
@@ -129,37 +137,80 @@ async def test_synthesize_stream_skips_non_audio_event_messages(
     async def fake_open_stream(**_: object) -> StreamHandle:
         return handle
 
-    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
-        received = [chunk async for chunk in synthesize_stream(text="hello", voice_id="Matthew")]
+    with patch("amazon_polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        client = PollyStreamingClient()
+        received = [
+            chunk
+            async for chunk in client.start_speech_synthesis_stream(
+                text="hello", voice_id="Matthew"
+            )
+        ]
 
     assert received == [b"only_audio"]
 
 
 @pytest.mark.asyncio
-async def test_synthesize_stream_raises_on_non_event_message(
+@pytest.mark.parametrize(
+    ("exception_type_header", "expected_class"),
+    [
+        ("ServiceFailureException", ServiceFailureException),
+        ("ValidationException", ValidationException),
+        ("ServiceQuotaExceededException", ServiceQuotaExceededException),
+        ("ThrottlingException", ThrottlingException),
+        ("UnknownException", ServiceException),
+    ],
+)
+async def test_start_speech_synthesis_stream_maps_exception_type_header_to_typed_exception(
     patch_credentials: object,  # noqa: ARG001
     patch_acquire: MagicMock,  # noqa: ARG001
+    exception_type_header: str,
+    expected_class: type[ServiceException],
 ) -> None:
-    """`synthesize_stream` raises `PollyStreamError` when `:message-type` is not `event`."""
-    body = encode_message(_NON_EVENT_HEADERS, b'{"message": "boom"}')
+    """Maps `:exception-type` header to the typed exception class (fallback to base)."""
+    headers = {
+        ":message-type": "exception",
+        ":exception-type": exception_type_header,
+        ":content-type": "application/json",
+    }
+    body = encode_message(headers, b'{"message": "boom"}')
     handle = _make_handle(body)
 
     async def fake_open_stream(**_: object) -> StreamHandle:
         return handle
 
-    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
-        gen = synthesize_stream(text="hello", voice_id="Matthew")
-        with pytest.raises(PollyStreamError, match="non-event"):
-            async for _ in gen:
+    with patch("amazon_polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        client = PollyStreamingClient()
+        with pytest.raises(expected_class):
+            async for _ in client.start_speech_synthesis_stream(text="hello", voice_id="Matthew"):
                 pass
 
 
 @pytest.mark.asyncio
-async def test_synthesize_stream_passes_voice_config_in_headers(
+async def test_start_speech_synthesis_stream_raises_service_exception_on_unknown_message_type(
     patch_credentials: object,  # noqa: ARG001
     patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
-    """`synthesize_stream` forwards voice/engine/format/rate as `x-amzn-*` headers."""
+    """Unknown `:message-type` raises base `ServiceException`."""
+    headers = {":message-type": "weird", ":content-type": "application/json"}
+    body = encode_message(headers, b"{}")
+    handle = _make_handle(body)
+
+    async def fake_open_stream(**_: object) -> StreamHandle:
+        return handle
+
+    with patch("amazon_polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        client = PollyStreamingClient()
+        with pytest.raises(ServiceException, match="unexpected message"):
+            async for _ in client.start_speech_synthesis_stream(text="hello", voice_id="Matthew"):
+                pass
+
+
+@pytest.mark.asyncio
+async def test_start_speech_synthesis_stream_passes_voice_config_in_headers(
+    patch_credentials: object,  # noqa: ARG001
+    patch_acquire: MagicMock,  # noqa: ARG001
+) -> None:
+    """`start_speech_synthesis_stream` forwards voice/engine/format/rate as `x-amzn-*` headers."""
     body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
     captured: dict[str, object] = {}
 
@@ -167,11 +218,11 @@ async def test_synthesize_stream_passes_voice_config_in_headers(
         captured.update(kwargs)
         return _make_handle(body)
 
-    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
-        async for _ in synthesize_stream(
+    with patch("amazon_polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        client = PollyStreamingClient(region="us-west-2")
+        async for _ in client.start_speech_synthesis_stream(
             text="ciao",
             voice_id="Matthew",
-            region="us-west-2",
             engine="generative",
             language_code="en-US",
             output_format="mp3",
@@ -195,19 +246,20 @@ async def test_synthesize_stream_passes_voice_config_in_headers(
 
 
 @pytest.mark.asyncio
-async def test_synthesize_stream_writes_signed_events_to_body_channel(
+async def test_start_speech_synthesis_stream_writes_signed_events_to_body_channel(
     patch_credentials: object,  # noqa: ARG001
     patch_acquire: MagicMock,  # noqa: ARG001
 ) -> None:
-    """`synthesize_stream` writes wrapper-framed events to the request body channel."""
+    """`start_speech_synthesis_stream` writes wrapper-framed events to the request body channel."""
     body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
     handle = _make_handle(body)
 
     async def fake_open_stream(**_: object) -> StreamHandle:
         return handle
 
-    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
-        async for _ in synthesize_stream(text="hello world", voice_id="Matthew"):
+    with patch("amazon_polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        client = PollyStreamingClient()
+        async for _ in client.start_speech_synthesis_stream(text="hello world", voice_id="Matthew"):
             pass
 
     # After synthesis, the body channel should be ended and contain the
@@ -227,18 +279,19 @@ async def test_synthesize_stream_writes_signed_events_to_body_channel(
 
 
 @pytest.mark.asyncio
-async def test_synthesize_stream_default_use_pool_is_true(
+async def test_start_speech_synthesis_stream_default_use_pool_is_true(
     patch_credentials: object,  # noqa: ARG001
     patch_acquire: MagicMock,
 ) -> None:
-    """`synthesize_stream` defaults to `use_pool=True` when the caller omits the flag."""
+    """`start_speech_synthesis_stream` defaults to `use_pool=True` when omitted."""
     body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
 
     async def fake_open_stream(**_kwargs: object) -> StreamHandle:
         return _make_handle(body)
 
-    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
-        async for _ in synthesize_stream(text="hi", voice_id="Matthew"):
+    with patch("amazon_polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        client = PollyStreamingClient()
+        async for _ in client.start_speech_synthesis_stream(text="hi", voice_id="Matthew"):
             pass
 
     patch_acquire.assert_called_once()
@@ -247,18 +300,21 @@ async def test_synthesize_stream_default_use_pool_is_true(
 
 
 @pytest.mark.asyncio
-async def test_synthesize_stream_propagates_use_pool_false(
+async def test_start_speech_synthesis_stream_propagates_use_pool_false(
     patch_credentials: object,  # noqa: ARG001
     patch_acquire: MagicMock,
 ) -> None:
-    """`synthesize_stream(use_pool=False)` forwards the flag to `_acquire_polly_connection`."""
+    """`use_pool=False` is forwarded to `_acquire_polly_connection`."""
     body = encode_message(_AUDIO_EVENT_HEADERS, b"audio")
 
     async def fake_open_stream(**_kwargs: object) -> StreamHandle:
         return _make_handle(body)
 
-    with patch("polly_streaming.client.open_stream", side_effect=fake_open_stream):
-        async for _ in synthesize_stream(text="hi", voice_id="Matthew", use_pool=False):
+    with patch("amazon_polly_streaming.client.open_stream", side_effect=fake_open_stream):
+        client = PollyStreamingClient()
+        async for _ in client.start_speech_synthesis_stream(
+            text="hi", voice_id="Matthew", use_pool=False
+        ):
             pass
 
     patch_acquire.assert_called_once()

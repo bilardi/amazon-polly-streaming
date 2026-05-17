@@ -7,7 +7,7 @@ import struct
 import pytest
 from botocore.eventstream import EventStreamMessage
 
-from polly_streaming._eventstream import (
+from amazon_polly_streaming._eventstream import (
     EventStreamParser,
     encode_message,
     encode_messages,

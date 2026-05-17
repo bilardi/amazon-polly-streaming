@@ -1,7 +1,7 @@
-# polly-streaming makefile
+# amazon-polly-streaming makefile
 
-PACKAGE_NAME = "polly-streaming"
-LIBRARY_NAME = "polly_streaming"
+PACKAGE_NAME = "amazon-polly-streaming"
+LIBRARY_NAME = "amazon_polly_streaming"
 
 .PHONY: help # print this help list
 help:
