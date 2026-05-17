@@ -10,6 +10,7 @@ Amazon Polly bidirectional streaming over HTTP/2 with SigV4 - the API boto3 does
    :caption: Contents:
 
    overview
+   usage
    api
    development
 
