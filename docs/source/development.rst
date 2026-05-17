@@ -33,7 +33,7 @@ The integration test (``tests/test_integration.py``) hits real AWS Polly and is 
 
 .. code-block:: bash
 
-    AWS_PROFILE=mine uv run pytest -m integration -v -s
+    AWS_PROFILE=your-profile uv run pytest -m integration -v -s
 
 Requires AWS credentials with ``polly:StartSpeechSynthesisStream`` permission and a region/voice combination supporting bidirectional streaming (default in the test: ``eu-central-1`` + ``Matthew``).
 
@@ -66,4 +66,4 @@ Versioning is automated by ``bump-my-version`` and ``CHANGELOG.md`` is regenerat
     make minor  # bump x.Y.0
     make major  # bump X.0.0
 
-The default commit message produced by ``bump-my-version`` is ``build: release {new_version}``; the tag message is ``polly-streaming {new_version}``.
+The default commit message produced by ``bump-my-version`` is ``build: release {new_version}``; the tag message is ``amazon-polly-streaming {new_version}``.

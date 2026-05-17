@@ -1,19 +1,31 @@
 Client
 ======
 
-.. automodule:: polly_streaming
+.. automodule:: amazon_polly_streaming
     :no-members:
 
 .. autosummary::
     :nosignatures:
 
-    synthesize_stream
-    PollyStreamError
+    PollyStreamingClient
+    ServiceException
+    ServiceFailureException
+    ValidationException
+    ServiceQuotaExceededException
+    ThrottlingException
 
 Detailed list
 -------------
 
-.. autofunction:: polly_streaming.synthesize_stream
-
-.. autoexception:: polly_streaming.PollyStreamError
+.. autoclass:: amazon_polly_streaming.PollyStreamingClient
     :members:
+
+.. autoexception:: amazon_polly_streaming.exceptions.ServiceException
+
+.. autoexception:: amazon_polly_streaming.exceptions.ServiceFailureException
+
+.. autoexception:: amazon_polly_streaming.exceptions.ValidationException
+
+.. autoexception:: amazon_polly_streaming.exceptions.ServiceQuotaExceededException
+
+.. autoexception:: amazon_polly_streaming.exceptions.ThrottlingException

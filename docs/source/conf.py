@@ -1,4 +1,4 @@
-"""Sphinx configuration for polly-streaming docs."""
+"""Sphinx configuration for amazon-polly-streaming docs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 # `pip install .` (e.g. `make doc` via `uv run sphinx-build`).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-project = "polly-streaming"
+project = "amazon-polly-streaming"
 copyright = "2026, Alessandra Bilardi"  # noqa: A001
 author = "Alessandra Bilardi"
 
