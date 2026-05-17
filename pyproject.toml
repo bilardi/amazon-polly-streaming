@@ -14,7 +14,7 @@ version = "0.3.0"
 requires-python = ">=3.13"
 description = "Amazon Polly bidirectional streaming over HTTP/2 with SigV4 (the API boto3 does not yet expose)"
 readme = "README.rst"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 authors = [
   { name = "Alessandra Bilardi", email = "alessandra.bilardi@gmail.com" },
 ]
@@ -22,7 +22,7 @@ keywords = ["aws", "polly", "tts", "streaming", "http2", "sigv4", "bidirectional
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
+  "License :: OSI Approved :: Apache Software License",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.13",
