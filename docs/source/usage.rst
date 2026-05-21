@@ -12,8 +12,12 @@ Requirements
 ############
 
 * Python 3.13+
-* AWS credentials in the default chain (env vars, profile, or IAM role) with
-  ``polly:StartSpeechSynthesisStream`` permission
+* AWS credentials with ``polly:StartSpeechSynthesisStream`` permission.
+  Default ``PollyStreamingClient()`` reads ``AWS_ACCESS_KEY_ID`` +
+  ``AWS_SECRET_ACCESS_KEY`` (and ``AWS_SESSION_TOKEN`` for temporary
+  credentials) from environment. For ``AWS_PROFILE`` / ``~/.aws/credentials``
+  / IMDS / ECS, pass ``credentials_resolver=AwsCrtCredentialsResolver()``
+  (details in `AWS credentials`_).
 * A region supporting Polly bidirectional streaming (``us-east-1``,
   ``us-west-2``, ``eu-central-1``, ``eu-west-2``, ``ap-southeast-1``,
   ``ca-central-1`` as of 2026-05)
@@ -132,10 +136,28 @@ credentials) are raised as ``RuntimeError`` and are distinct from
 Connection pool
 ###############
 
-By default the client reuses HTTP/2 connections from a process-wide pool,
-amortizing the TLS handshake and HTTP/2 SETTINGS exchange across calls to
-the same Polly endpoint. The pool is shared across all
-``PollyStreamingClient`` instances in the same process; it is not per-client.
+Each ``PollyStreamingClient`` instance owns an HTTP/2 connection pool that
+reuses connections across calls, amortizing the TLS handshake and HTTP/2
+SETTINGS exchange. In the common pattern of caching one client per process
+(boto3 convention), there is one pool per process too. Each lease holds the
+connection for the duration of one Polly stream; concurrent calls (e.g.
+broadcast fan-out to multiple target languages) get distinct connections
+from the pool up to the configured size.
+
+The pool size is set via the ``pool_size`` constructor parameter, default
+``8``:
+
+.. code-block:: python
+
+    # default: up to 8 concurrent Polly streams without queueing
+    client = PollyStreamingClient(region="eu-central-1")
+
+    # custom: up to 16 concurrent streams (e.g. fan-out to 16 target languages)
+    client = PollyStreamingClient(region="eu-central-1", pool_size=16)
+
+Beyond the configured size, additional concurrent calls wait for an active
+lease to be released. The queueing is correct (no errors) but adds latency
+equal to the remaining duration of an in-flight stream.
 
 Disable the pool with ``use_pool=False`` for one-shot scripts where the
 pool's bookkeeping is overhead without benefit:
@@ -155,15 +177,69 @@ return them on completion.
 AWS credentials
 ###############
 
-Credentials are resolved via the
-`AWS SDK default credential chain
-<https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html#credentialProviderChain>`_:
+``PollyStreamingClient`` resolves credentials via a smithy
+``IdentityResolver``. The package ships two resolvers and accepts any
+third-party implementation of the
+``IdentityResolver[AWSCredentialsIdentity, AWSIdentityProperties]``
+protocol.
 
-#. ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` (with optional
-   ``AWS_SESSION_TOKEN``) environment variables
-#. AWS profile via ``AWS_PROFILE`` env var or ``~/.aws/credentials``
-#. IAM instance role (EC2) or container role (ECS, Fargate, EKS)
-#. SSO via ``~/.aws/sso``
+Default: environment variables only
+-----------------------------------
+
+Without arguments, ``PollyStreamingClient()`` uses
+``EnvironmentCredentialsResolver`` from ``smithy_aws_core.identity`` (same
+default pattern adopted by ``aws-sdk-transcribe-streaming`` in its examples).
+The resolver reads:
+
+* ``AWS_ACCESS_KEY_ID`` (required)
+* ``AWS_SECRET_ACCESS_KEY`` (required)
+* ``AWS_SESSION_TOKEN`` (optional; required only for temporary credentials,
+  e.g. STS, role assumption, MFA sessions)
+
+.. code-block:: python
+
+    from amazon_polly_streaming import PollyStreamingClient
+
+    client = PollyStreamingClient(region="eu-central-1")
+
+Opt-in: full awscrt chain (profile, file, IMDS, ECS)
+----------------------------------------------------
+
+To use ``AWS_PROFILE`` / ``~/.aws/credentials`` / IMDS / ECS container
+metadata, pass ``AwsCrtCredentialsResolver()``. This wraps
+``awscrt.auth.AwsCredentialsProvider.new_default_chain()`` and exposes the
+full AWS credential resolution chain, matching the behaviour previously
+achieved with ``botocore.session``.
+
+.. code-block:: python
+
+    from amazon_polly_streaming import AwsCrtCredentialsResolver, PollyStreamingClient
+
+    client = PollyStreamingClient(
+        region="eu-central-1",
+        credentials_resolver=AwsCrtCredentialsResolver(),
+    )
+
+Custom: any smithy ``IdentityResolver``
+---------------------------------------
+
+You can pass any resolver implementing the
+``IdentityResolver[AWSCredentialsIdentity, AWSIdentityProperties]`` protocol,
+e.g. ``StaticCredentialsResolver`` for hardcoded credentials or a
+``ChainedIdentityResolver`` composing several resolvers in order:
+
+.. code-block:: python
+
+    from smithy_aws_core.identity import StaticCredentialsResolver
+    from amazon_polly_streaming import PollyStreamingClient
+
+    client = PollyStreamingClient(
+        region="eu-central-1",
+        credentials_resolver=StaticCredentialsResolver(...),
+    )
+
+IAM permission
+--------------
 
 The resolved identity must have an IAM policy granting
 ``polly:StartSpeechSynthesisStream`` on ``*`` (Polly does not support

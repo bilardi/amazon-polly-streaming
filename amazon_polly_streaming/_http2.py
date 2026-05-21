@@ -136,7 +136,7 @@ async def _open_connection(host: str, port: int) -> HttpClientConnection:  # pyr
 
     Used by the no-pool path of `PollyStreamingClient.start_speech_synthesis_stream`. Each
     call allocates a new event loop group, host resolver, client bootstrap and TLS context;
-    the pooled path (`_ConnectionPool.acquire_connection`) shares those instead.
+    the pooled path (`ConnectionPool.acquire_connection`) shares those instead.
     """
     elg = io.EventLoopGroup(1)
     resolver = io.DefaultHostResolver(elg)
@@ -214,7 +214,7 @@ async def open_stream(  # noqa: PLR0913
     """Open an HTTP/2 stream on `connection`, SigV4-sign with empty body, return a `StreamHandle`.
 
     The caller owns the connection lifecycle: pass either a pooled connection
-    leased from ``_ConnectionPool.acquire_connection`` (recommended for
+    leased from ``ConnectionPool.acquire_connection`` (recommended for
     repeated calls to the same endpoint, to amortize TLS/H2 setup) or a
     one-shot connection from ``_open_connection``.
 

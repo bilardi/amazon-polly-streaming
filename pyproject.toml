@@ -32,7 +32,7 @@ classifiers = [
 ]
 dependencies = [
   "awscrt",
-  "botocore",
+  "smithy-aws-core[eventstream]~=0.6.0",
 ]
 
 [project.urls]
@@ -43,7 +43,6 @@ Issues = "https://github.com/bilardi/amazon-polly-streaming/issues"
 
 [dependency-groups]
 dev = [
-  "botocore-stubs",
   "bump-my-version",
   "git-cliff",
   "pre-commit",

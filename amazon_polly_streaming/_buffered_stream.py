@@ -12,8 +12,11 @@ available, signalling `awscrt` to retry later; once `end_stream` is called and
 all buffered chunks have been read, `read` returns `b""` (EOF) and the HTTP/2
 stream is closed cleanly.
 
-Pattern adapted from the `amazon-transcribe-streaming-sdk` Python package
-(Apache 2.0), which uses the same approach with `awscrt`.
+Pattern adapted from the now-deprecated `amazon-transcribe-streaming-sdk`
+Python package (Apache 2.0), which used the same approach with `awscrt`. Its
+awslabs successor `aws-sdk-transcribe-streaming` delegates the transport to
+`smithy_http.aio.crt.AWSCRTHTTPClient` and therefore does not expose an
+equivalent writable body channel.
 """
 
 from __future__ import annotations

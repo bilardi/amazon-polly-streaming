@@ -8,6 +8,7 @@ Client
     :nosignatures:
 
     PollyStreamingClient
+    AwsCrtCredentialsResolver
     ServiceException
     ServiceFailureException
     ValidationException
@@ -18,6 +19,9 @@ Detailed list
 -------------
 
 .. autoclass:: amazon_polly_streaming.PollyStreamingClient
+    :members:
+
+.. autoclass:: amazon_polly_streaming.AwsCrtCredentialsResolver
     :members:
 
 .. autoexception:: amazon_polly_streaming.exceptions.ServiceException

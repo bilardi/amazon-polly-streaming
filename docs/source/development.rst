@@ -23,17 +23,19 @@ The repo uses the modern Python toolchain (``uv`` + ``ruff`` + ``pyright`` + ``p
 The toolchain is configured in ``pyproject.toml``:
 
 * ``ruff`` under ``[tool.ruff]`` and ``[tool.ruff.lint]``: ``select = ["ALL"]`` strict, with the ignore list and per-file overrides next to it.
-* ``pyright`` under ``[tool.pyright]``: ``typeCheckingMode = "strict"``; ``botocore-stubs`` provides the typed surface for ``botocore.auth.SigV4Auth`` and the credential chain.
+* ``pyright`` under ``[tool.pyright]``: ``typeCheckingMode = "strict"``. The runtime dependencies ``smithy-aws-core[eventstream]`` and ``aws-sdk-signers`` ship ``py.typed`` natively, covering the event-stream codec and chunk signer surfaces. ``awscrt`` is the only untyped runtime dependency (suppressed file-level in ``_credentials.py`` and ``_http2.py``).
 * ``pytest`` under ``[tool.pytest.ini_options]``: ``asyncio_mode = "auto"``; integration tests are gated by the ``integration`` marker and deselected by default.
 
 Run integration test
 ####################
 
-The integration test (``tests/test_integration.py``) hits real AWS Polly and is deselected by default. To run it:
+The integration test (``tests/test_integration.py``) hits real AWS Polly and is deselected by default. The test wires ``AwsCrtCredentialsResolver``, so it works with either ``AWS_PROFILE`` or the environment variables ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY``:
 
 .. code-block:: bash
 
     AWS_PROFILE=your-profile uv run pytest -m integration -v -s
+    # or
+    AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... uv run pytest -m integration -v -s
 
 Requires AWS credentials with ``polly:StartSpeechSynthesisStream`` permission and a region/voice combination supporting bidirectional streaming (default in the test: ``eu-central-1`` + ``Matthew``).
 
