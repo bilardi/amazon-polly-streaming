@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 import botocore.session
 
-from amazon_polly_streaming._connection_pool import get_default_pool
+from amazon_polly_streaming._connection_pool import ConnectionPool
 from amazon_polly_streaming._event_signer import EventSigner, EventSignerCredentials
 from amazon_polly_streaming._eventstream import encode_message, parse_stream
 from amazon_polly_streaming._http2 import (
@@ -149,17 +149,17 @@ class _EventWriter:
 
 @asynccontextmanager
 async def _acquire_polly_connection(
-    host: str, port: int, *, use_pool: bool
+    pool: ConnectionPool, host: str, port: int, *, use_pool: bool
 ) -> AsyncGenerator[HttpClientConnection]:
     """Yield a Polly HTTP/2 connection: a pooled lease if `use_pool`, else one-shot.
 
-    Pooled path: lease via ``_ConnectionPool.acquire_connection``, returned to
-    idle on exit. One-shot path: open a fresh single-use connection; not
-    explicitly closed on exit (matches the no-pool behaviour of 0.2.0; the
-    awscrt connection is released by GC once it goes out of scope).
+    Pooled path: lease via ``pool.acquire_connection``, returned to idle on
+    exit. One-shot path: open a fresh single-use connection; not explicitly
+    closed on exit (matches the no-pool behaviour of 0.2.0; the awscrt
+    connection is released by GC once it goes out of scope).
     """
     if use_pool:
-        async with get_default_pool().acquire_connection(host=host, port=port) as connection:
+        async with pool.acquire_connection(host=host, port=port) as connection:
             yield connection
     else:
         connection = await _open_connection(host, port)
@@ -174,16 +174,24 @@ class PollyStreamingClient:
     region, then call ``start_speech_synthesis_stream`` for each utterance.
     """
 
-    def __init__(self, region: str = "eu-central-1") -> None:
-        """Bind the client to ``region`` for all subsequent stream requests.
+    def __init__(self, region: str = "eu-central-1", pool_size: int = 8) -> None:
+        """Bind the client to ``region`` and configure the HTTP/2 connection pool.
 
         Args:
             region: AWS region for the Polly endpoint. Bidirectional streaming
                 is available in a subset of regions; default ``eu-central-1``
                 (Frankfurt, the closest European region with bidirectional
                 streaming support at the time of writing).
+            pool_size: Maximum number of concurrent HTTP/2 connections kept by
+                this client's connection pool per (host, port) key. Default
+                ``8`` covers up to 8 concurrent Polly streams without queueing
+                (e.g. broadcasting to 8 distinct target languages in a fan-out
+                scenario). Raise it for events with more concurrent target
+                languages; calls beyond the pool capacity wait for a lease to
+                be released before opening their stream.
         """
         self._region = region
+        self._pool = ConnectionPool(max_size_per_key=pool_size)
 
     @property
     def region(self) -> str:
@@ -220,8 +228,9 @@ class PollyStreamingClient:
                 ...). Default ``"mp3"``.
             sample_rate: Sample rate in Hz, as a string. Default ``"24000"``.
             use_pool: If ``True`` (default), reuse a cached HTTP/2 connection
-                from the module-level connection pool, avoiding TLS handshake
-                and HTTP/2 settings exchange between calls to the same Polly
+                from this client's connection pool (configured via
+                ``pool_size`` on ``__init__``), avoiding TLS handshake and
+                HTTP/2 settings exchange between calls to the same Polly
                 endpoint. Disable for one-shot scripts where the cache adds
                 complexity without benefit.
 
@@ -249,7 +258,9 @@ class PollyStreamingClient:
             "x-amzn-VoiceId": voice_id,
         }
 
-        async with _acquire_polly_connection(host, _HTTPS_PORT, use_pool=use_pool) as connection:
+        async with _acquire_polly_connection(
+            self._pool, host, _HTTPS_PORT, use_pool=use_pool
+        ) as connection:
             handle = await open_stream(
                 url=url,
                 method="POST",

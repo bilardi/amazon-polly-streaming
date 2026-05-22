@@ -92,7 +92,7 @@ async def _connect(
     return connection
 
 
-class _ConnectionPool:
+class ConnectionPool:
     """Bounded pool of HTTP/2 connections keyed on ``(host, port)``, with leases.
 
     The pool keeps up to ``max_size_per_key`` connections per key. Each acquire
@@ -216,14 +216,3 @@ class _ConnectionPool:
         for _key, conns in idle_snapshot:
             for connection in conns:
                 connection.close()
-
-
-_default_pool: _ConnectionPool | None = None
-
-
-def get_default_pool() -> _ConnectionPool:
-    """Return the module-level default ``_ConnectionPool``, creating it on first call."""
-    global _default_pool  # noqa: PLW0603
-    if _default_pool is None:
-        _default_pool = _ConnectionPool()
-    return _default_pool

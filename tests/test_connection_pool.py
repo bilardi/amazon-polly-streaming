@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from amazon_polly_streaming import _connection_pool
-from amazon_polly_streaming._connection_pool import _ConnectionPool
+from amazon_polly_streaming._connection_pool import ConnectionPool
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -35,15 +35,15 @@ def _connect_factory(connections: list[MagicMock]) -> Callable[..., Any]:
 
 
 @pytest.fixture
-def pool() -> Iterator[_ConnectionPool]:
-    """Build a `_ConnectionPool` with default cap and stubbed awscrt resources."""
-    instance = _ConnectionPool()
+def pool() -> Iterator[ConnectionPool]:
+    """Build a `ConnectionPool` with default cap and stubbed awscrt resources."""
+    instance = ConnectionPool()
     with patch.object(instance, "_ensure_resources", return_value=(MagicMock(), MagicMock())):
         yield instance
 
 
 @pytest.mark.asyncio
-async def test_acquire_connection_yields_open_connection(pool: _ConnectionPool) -> None:
+async def test_acquire_connection_yields_open_connection(pool: ConnectionPool) -> None:
     """`acquire_connection` is an async context manager yielding an open connection."""
     connection = _open_connection_mock()
     with patch.object(_connection_pool, "_connect", side_effect=_connect_factory([connection])):
@@ -54,7 +54,7 @@ async def test_acquire_connection_yields_open_connection(pool: _ConnectionPool) 
 
 @pytest.mark.asyncio
 async def test_acquire_connection_reuses_idle_connection_after_release(
-    pool: _ConnectionPool,
+    pool: ConnectionPool,
 ) -> None:
     """Sequential acquire/release reuses the same idle connection (single connect call)."""
     connection = _open_connection_mock()
@@ -76,7 +76,7 @@ async def test_acquire_connection_reuses_idle_connection_after_release(
 
 @pytest.mark.asyncio
 async def test_concurrent_acquire_same_key_opens_distinct_connections(
-    pool: _ConnectionPool,
+    pool: ConnectionPool,
 ) -> None:
     """Two leases held simultaneously on the same key get separate connections."""
     connections = [_open_connection_mock(), _open_connection_mock()]
@@ -104,7 +104,7 @@ async def test_concurrent_acquire_same_key_opens_distinct_connections(
 @pytest.mark.asyncio
 async def test_acquire_blocks_when_max_size_per_key_reached() -> None:
     """When `max_size_per_key` connections are leased, the next acquire waits for a release."""
-    instance = _ConnectionPool(max_size_per_key=2)
+    instance = ConnectionPool(max_size_per_key=2)
     connections = [_open_connection_mock() for _ in range(2)]
     release_first_two = asyncio.Event()
     third_acquired = asyncio.Event()
@@ -138,7 +138,7 @@ async def test_acquire_blocks_when_max_size_per_key_reached() -> None:
 
 
 @pytest.mark.asyncio
-async def test_acquire_recovers_from_stale_idle_connection(pool: _ConnectionPool) -> None:
+async def test_acquire_recovers_from_stale_idle_connection(pool: ConnectionPool) -> None:
     """An idle connection that is no longer open is dropped and replaced on the next acquire."""
     stale = _open_connection_mock()
     fresh = _open_connection_mock()
@@ -155,7 +155,7 @@ async def test_acquire_recovers_from_stale_idle_connection(pool: _ConnectionPool
 
 
 @pytest.mark.asyncio
-async def test_close_all_closes_idle_but_not_busy_connections(pool: _ConnectionPool) -> None:
+async def test_close_all_closes_idle_but_not_busy_connections(pool: ConnectionPool) -> None:
     """`close_all` closes idle connections immediately; busy ones survive until release."""
     conn_a = _open_connection_mock()
     conn_b = _open_connection_mock()
@@ -180,7 +180,7 @@ async def test_close_all_closes_idle_but_not_busy_connections(pool: _ConnectionP
 
 @pytest.mark.asyncio
 async def test_concurrent_acquire_different_keys_runs_in_parallel(
-    pool: _ConnectionPool,
+    pool: ConnectionPool,
 ) -> None:
     """Acquires for different keys do not block each other."""
     conn_a = _open_connection_mock()
@@ -205,11 +205,3 @@ async def test_concurrent_acquire_different_keys_runs_in_parallel(
         )
 
     assert results == [conn_a, conn_b]
-
-
-def test_get_default_pool_returns_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`get_default_pool()` returns the same instance across repeated calls."""
-    monkeypatch.setattr(_connection_pool, "_default_pool", None)
-    first = _connection_pool.get_default_pool()
-    second = _connection_pool.get_default_pool()
-    assert first is second

@@ -132,10 +132,28 @@ credentials) are raised as ``RuntimeError`` and are distinct from
 Connection pool
 ###############
 
-By default the client reuses HTTP/2 connections from a process-wide pool,
-amortizing the TLS handshake and HTTP/2 SETTINGS exchange across calls to
-the same Polly endpoint. The pool is shared across all
-``PollyStreamingClient`` instances in the same process; it is not per-client.
+Each ``PollyStreamingClient`` instance owns an HTTP/2 connection pool that
+reuses connections across calls, amortizing the TLS handshake and HTTP/2
+SETTINGS exchange. In the common pattern of caching one client per process
+(boto3 convention), there is one pool per process too. Each lease holds the
+connection for the duration of one Polly stream; concurrent calls (e.g.
+broadcast fan-out to multiple target languages) get distinct connections
+from the pool up to the configured size.
+
+The pool size is set via the ``pool_size`` constructor parameter, default
+``8``:
+
+.. code-block:: python
+
+    # default: up to 8 concurrent Polly streams without queueing
+    client = PollyStreamingClient(region="eu-central-1")
+
+    # custom: up to 16 concurrent streams (e.g. fan-out to 16 target languages)
+    client = PollyStreamingClient(region="eu-central-1", pool_size=16)
+
+Beyond the configured size, additional concurrent calls wait for an active
+lease to be released. The queueing is correct (no errors) but adds latency
+equal to the remaining duration of an in-flight stream.
 
 Disable the pool with ``use_pool=False`` for one-shot scripts where the
 pool's bookkeeping is overhead without benefit:

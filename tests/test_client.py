@@ -299,6 +299,20 @@ async def test_start_speech_synthesis_stream_default_use_pool_is_true(
     assert kwargs["use_pool"] is True
 
 
+def test_pool_size_default_is_8() -> None:
+    """``PollyStreamingClient()`` without ``pool_size`` uses the default ``max_size_per_key=8``."""
+    expected_default = 8
+    client = PollyStreamingClient()
+    assert client._pool._max_size_per_key == expected_default  # noqa: SLF001
+
+
+def test_pool_size_propagates_to_internal_pool() -> None:
+    """``PollyStreamingClient(pool_size=N)`` stores N as the pool's ``max_size_per_key``."""
+    custom_size = 16
+    client = PollyStreamingClient(pool_size=custom_size)
+    assert client._pool._max_size_per_key == custom_size  # noqa: SLF001
+
+
 @pytest.mark.asyncio
 async def test_start_speech_synthesis_stream_propagates_use_pool_false(
     patch_credentials: object,  # noqa: ARG001
